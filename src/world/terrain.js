@@ -99,9 +99,14 @@ function buildRoadLookup(curve, sampleCount = 480) {
         best = s;
       }
     }
+    // Project smoothly onto the nearest road sample tangent so height never steps like stairs
+    const dx = x - best.x;
+    const dz = z - best.z;
+    const hLen = Math.hypot(best.tx, best.tz);
+    const smoothY = hLen > 0.0001 ? best.y + ((dx * best.tx + dz * best.tz) / hLen) * (best.ty / hLen) : best.y;
     return {
       dist: Math.sqrt(bestDistSq),
-      y: best.y,
+      y: smoothY,
       t: best.t,
       isBridge: best.isBridge,
       sample: best,
@@ -123,12 +128,38 @@ export function createWorldHeightSystem() {
     const rimRise = smoothstep(78, 310, distFromCenter) * 98;
     const outerPeak = smoothstep(210, 390, distFromCenter) * 65;
 
-    // 2. Multi-scale mountain ridge noise
+    // 2. Multi-scale domain-warped mountain ridge & cliff displacement
+    const warpX = (fbm2D(x * 0.0045 + 3.4, z * 0.0045 - 8.2, 3) - 0.5) * 48;
+    const warpZ = (fbm2D(x * 0.0045 - 6.1, z * 0.0045 + 4.7, 3) - 0.5) * 48;
+    const wx = x + warpX;
+    const wz = z + warpZ;
+
     const macroNoise = fbm2D(x * 0.0042 + 12.3, z * 0.0042 - 7.1, 5);
-    const ridgeNoise = ridged2D(x * 0.0068 - 4.2, z * 0.0068 + 9.4, 4);
+    const ridgeMain = ridged2D(wx * 0.0068 - 4.2, wz * 0.0068 + 9.4, 5);
+    const ridgeSharp = Math.pow(ridgeMain, 1.85);
+    const cliffGully = ridged2D(wx * 0.017 + 1.9, wz * 0.017 - 3.6, 4);
+    const cragNoise = ridged2D(x * 0.032 - 2.3, z * 0.032 + 5.1, 3);
     const detailNoise = fbm2D(x * 0.025, z * 0.025, 3);
 
-    let h = 11.0 + (macroNoise - 0.45) * 32.0 + rimRise * (0.65 + ridgeNoise * 0.85) + outerPeak * ridgeNoise + (detailNoise - 0.5) * 2.4;
+    // Sculpt real knife-edge ridges & steep walls outside the central valley bowl
+    const ridgeMask = smoothstep(82, 185, distFromCenter);
+    const steepRim = smoothstep(140, 290, distFromCenter);
+
+    let h =
+      11.0 +
+      (macroNoise - 0.45) * 28.0 +
+      rimRise * (0.48 + ridgeSharp * 1.18) +
+      outerPeak * (ridgeSharp * 1.15 + cliffGully * 0.42) +
+      ridgeMask * (cliffGully * 26.0 - Math.pow(1.0 - cliffGully, 2.2) * 14.0) +
+      steepRim * (cragNoise - 0.42) * 18.0 +
+      (detailNoise - 0.5) * 2.6;
+
+    // Subtle volcanic rock strata ledges on mid-to-upper cliff flanks
+    if (ridgeMask > 0.01 && h > 28) {
+      const strataPhase = h * 0.24 + macroNoise * 4.5;
+      const strataStep = Math.sin(strataPhase) * 0.65 + Math.sin(strataPhase * 2.1) * 0.22;
+      h += strataStep * ridgeMask * smoothstep(28, 65, h) * 3.1;
+    }
 
     // 3. Carve organic central caldera lake
     const lakeWarpX = (fbm2D(x * 0.015 + 3.1, z * 0.015, 3) - 0.5) * 26;
@@ -169,11 +200,10 @@ export function createWorldHeightSystem() {
     let h = getBaseHeight(x, z);
     const info = roadLookup.query(x, z);
 
-    // Keep the road corridor smoothly graded, except directly over the bridge span
-    // where water flows cleanly underneath the arch!
-    if (info.dist < 22 && !info.isBridge) {
+    // Keep the road corridor smoothly graded & soften sheer cliff walls next to the road
+    if (info.dist < 30 && !info.isBridge) {
       const targetY = info.y - 0.12;
-      const flatBlend = 1.0 - smoothstep(ROAD_HALF_WIDTH + 1.0, ROAD_HALF_WIDTH + 13.5, info.dist);
+      const flatBlend = 1.0 - smoothstep(ROAD_HALF_WIDTH + 1.2, ROAD_HALF_WIDTH + 21.5, info.dist);
       // Slight gentle pull under the roadbed itself so terrain never pokes through asphalt
       const bedFactor = info.dist < ROAD_HALF_WIDTH + 0.6 ? 1.0 : flatBlend;
       h = lerp(h, targetY, bedFactor);
@@ -205,7 +235,7 @@ export function createWorldHeightSystem() {
 }
 
 export function buildTerrainMesh(world, textures) {
-  const segments = 240;
+  const segments = 310;
   const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
   geo.rotateX(-Math.PI / 2);
 
@@ -213,15 +243,15 @@ export function buildTerrainMesh(world, textures) {
   const colors = new Float32Array(pos.count * 3);
   const c = new THREE.Color();
 
-  const colorSand = new THREE.Color(0xb0a082);
-  const colorMud = new THREE.Color(0x5c5548);
-  const colorGrassLow = new THREE.Color(0x647f45);
-  const colorGrassAutumn = new THREE.Color(0x9a8848);
-  const colorForestFloor = new THREE.Color(0x4c6138);
-  const colorCliff = new THREE.Color(0x6c6b70);
-  const colorCliffDark = new THREE.Color(0x4d4c52);
-  const colorGravel = new THREE.Color(0x888176);
-  const colorSnow = new THREE.Color(0xe6ebf2);
+  const colorSand = new THREE.Color(0x9b8b72);
+  const colorMud = new THREE.Color(0x4f493f);
+  const colorGrassLow = new THREE.Color(0x4d6238);
+  const colorGrassAutumn = new THREE.Color(0x7c6f3e);
+  const colorForestFloor = new THREE.Color(0x3a4a2d);
+  const colorCliff = new THREE.Color(0x565558);
+  const colorCliffDark = new THREE.Color(0x3c3b40);
+  const colorGravel = new THREE.Color(0x6e685f);
+  const colorSnow = new THREE.Color(0xdce2ea);
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
@@ -255,9 +285,11 @@ export function buildTerrainMesh(world, textures) {
       c.lerp(colorMud, smoothstep(WATER_LEVEL - 0.6, WATER_LEVEL - 4.0, y) * 0.7);
     }
 
-    // Steep basalt cliffs
-    const rockMask = smoothstep(0.18, 0.42, slope);
-    const rockTone = colorCliff.clone().lerp(colorCliffDark, n * 0.6);
+    // Exposed craggy basalt cliffs & rock strata ledges
+    const strataColor = new THREE.Color(0x696461);
+    const rockMask = smoothstep(0.13, 0.34, slope);
+    const rockBand = smoothstep(0.25, 0.75, Math.sin(y * 0.32 + n * 3.4) * 0.5 + 0.5);
+    const rockTone = colorCliff.clone().lerp(colorCliffDark, n * 0.65).lerp(strataColor, rockBand * 0.35);
     c.lerp(rockTone, rockMask);
 
     // Road shoulder gravel blend
@@ -267,10 +299,10 @@ export function buildTerrainMesh(world, textures) {
       c.lerp(colorGravel, gravelMask * 0.72);
     }
 
-    // High-altitude snow dusting on the highest jagged peaks
-    if (y > 112) {
-      const snowMask = smoothstep(112, 138, y) * (1.0 - smoothstep(0.35, 0.62, slope));
-      c.lerp(colorSnow, snowMask * 0.72);
+    // High-altitude snow clinging to upper ridges and gullies
+    if (y > 96) {
+      const snowMask = smoothstep(96, 134, y) * (1.0 - smoothstep(0.32, 0.58, slope));
+      c.lerp(colorSnow, snowMask * 0.82);
     }
 
     colors[i * 3] = c.r;
@@ -283,12 +315,134 @@ export function buildTerrainMesh(world, textures) {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: textures.terrainDetail,
-    roughness: 0.94,
+    roughness: 0.92,
     metalness: 0.0,
   });
 
+  // Real Poly Haven 1K CC0 PBR textures with dual-scale anti-tiling & triplanar cliff projection
+  const rockPBR = textures.rockPBR;
+  const groundPBR = textures.groundPBR;
+  const shaderUniforms = {
+    uRockTex: { value: rockPBR ? rockPBR.map : textures.terrainRock },
+    uRockNorm: { value: rockPBR ? rockPBR.normalMap : null },
+    uRockRough: { value: rockPBR ? rockPBR.roughnessMap : null },
+    uGroundTex: { value: groundPBR ? groundPBR.map : textures.terrainMoss },
+    uGroundRough: { value: groundPBR ? groundPBR.roughnessMap : null },
+    uMossTex: { value: textures.terrainMoss },
+    uSnowTex: { value: textures.terrainSnow },
+    uSunDir: { value: new THREE.Vector3(-0.7, 0.42, -0.58).normalize() },
+  };
+  mat.userData.uniforms = shaderUniforms;
+
+  // Inject world-space dual-scale triplanar blending for crisp cliff rock, forest soil/grass & peak snow
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, shaderUniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNorm;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vTerrainWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uRockTex;
+        uniform sampler2D uRockRough;
+        uniform sampler2D uGroundTex;
+        uniform sampler2D uGroundRough;
+        uniform sampler2D uMossTex;
+        uniform sampler2D uSnowTex;
+        uniform vec3 uSunDir;
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNorm;
+
+        float tHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float tNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(tHash(i), tHash(i + vec2(1.0, 0.0)), u.x),
+            mix(tHash(i + vec2(0.0, 1.0)), tHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        // Triplanar sample so steep vertical cliffs never stretch UVs
+        vec3 sampleTriplanar(sampler2D tex, vec3 wp, vec3 wn, float scale) {
+          vec3 w = abs(wn);
+          w = pow(w, vec3(4.0));
+          w /= max(w.x + w.y + w.z, 0.0001);
+          vec3 tx = texture2D(tex, wp.zy * scale).rgb;
+          vec3 ty = texture2D(tex, wp.xz * scale).rgb;
+          vec3 tz = texture2D(tex, wp.xy * scale).rgb;
+          return tx * w.x + ty * w.y + tz * w.z;
+        }`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 tN = normalize(vTerrainWorldNorm);
+        float tSlope = 1.0 - clamp(tN.y, 0.0, 1.0);
+        float tY = vTerrainWorldPos.y;
+        float tPatch = tNoise(vTerrainWorldPos.xz * 0.032) * 0.65 + tNoise(vTerrainWorldPos.xz * 0.10) * 0.35;
+
+        // 0. Dual-scale Poly Haven forest ground/soil on gentle slopes (breaks any repeating grid)
+        vec3 gClose = sampleTriplanar(uGroundTex, vTerrainWorldPos, tN, 0.068);
+        vec3 gMacro = sampleTriplanar(uGroundTex, vTerrainWorldPos + vec3(19.3, 0.0, 11.7), tN, 0.019);
+        vec3 groundCol = mix(gClose, gMacro, 0.42);
+        diffuseColor.rgb = mix(diffuseColor.rgb, groundCol * vec3(0.95, 1.04, 0.85), 0.72);
+
+        // 1. Real Poly Haven cliff rock (dual-scale triplanar projected — zero stretching on sheer walls)
+        vec3 rockTex = sampleTriplanar(uRockTex, vTerrainWorldPos, tN, 0.036);
+        vec3 rockFine = sampleTriplanar(uRockTex, vTerrainWorldPos + vec3(7.1, 3.4, 5.2), tN, 0.092);
+        vec3 rockCol = mix(rockTex, rockFine, 0.38);
+        float rockBlend = smoothstep(0.14, 0.34, tSlope + (tPatch - 0.5) * 0.07);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, rockBlend * 0.94);
+
+        // 2. Velvety damp moss in shaded hollows, north-facing & away-from-sun slopes
+        float shadeAspect = clamp(-dot(normalize(tN.xz + vec2(0.0001)), normalize(uSunDir.xz + vec2(0.0001))) * 0.5 + 0.5, 0.0, 1.0);
+        float dampElev = 1.0 - smoothstep(18.0, 72.0, tY);
+        float dampSlope = smoothstep(0.04, 0.22, tSlope) * (1.0 - smoothstep(0.42, 0.66, tSlope));
+        float valleyFloorMoss = (1.0 - smoothstep(4.5, 22.0, tY)) * smoothstep(0.42, 0.78, tPatch);
+        float mossMask = clamp((shadeAspect * dampElev * 0.72 + dampSlope * shadeAspect * 0.45 + valleyFloorMoss * 0.45) * smoothstep(0.32, 0.72, tPatch), 0.0, 1.0);
+        vec3 mossCol = sampleTriplanar(uMossTex, vTerrainWorldPos, tN, 0.055);
+        diffuseColor.rgb = mix(diffuseColor.rgb, mossCol, mossMask * 0.78);
+
+        // 3. Crisp wind-scoured snow clinging to high peaks, ledges & cold gullies
+        float snowLine = 86.0 + (tPatch - 0.5) * 24.0 + (shadeAspect - 0.5) * -10.0;
+        float snowElev = smoothstep(snowLine, snowLine + 24.0, tY);
+        float snowHold = 1.0 - smoothstep(0.32, 0.60, tSlope);
+        float snowMask = snowElev * snowHold;
+        vec3 snowCol = sampleTriplanar(uSnowTex, vTerrainWorldPos, tN, 0.032);
+        diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, snowMask * 0.96);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float rGround = sampleTriplanar(uGroundRough, vTerrainWorldPos, tN, 0.068).g;
+        float rRock = sampleTriplanar(uRockRough, vTerrainWorldPos, tN, 0.04).g;
+        roughnessFactor = mix(rGround, rRock, rockBlend);
+        roughnessFactor = mix(roughnessFactor, 0.72, mossMask * 0.6);
+        roughnessFactor = mix(roughnessFactor, 0.58, snowMask * 0.85);`
+      );
+  };
+
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
+  // Disable redundant terrain self-cast inside the tight 150m car shadow frustum for smooth 60 FPS
   mesh.castShadow = false;
   return mesh;
 }
@@ -297,9 +451,9 @@ export function buildTerrainMesh(world, textures) {
 export function buildDistantMountains() {
   const group = new THREE.Group();
 
-  // Outer silhouette mountain range
-  const ringSegs = 128;
-  const ringGeo = new THREE.RingGeometry(330, 1080, ringSegs, 14);
+  // Outer silhouette mountain range with jagged alpine ridges
+  const ringSegs = 180;
+  const ringGeo = new THREE.RingGeometry(330, 1080, ringSegs, 22);
   ringGeo.rotateX(-Math.PI / 2);
   const pos = ringGeo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
@@ -309,10 +463,13 @@ export function buildDistantMountains() {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     const d = Math.hypot(x, z);
-    const radial = smoothstep(330, 760, d) * (1.0 - smoothstep(820, 1080, d));
-    const ridge = ridged2D(x * 0.0028 + 1.4, z * 0.0028 - 2.1, 4);
+    const radial = smoothstep(330, 740, d) * (1.0 - smoothstep(840, 1080, d));
+    const wx = x + (fbm2D(x * 0.002, z * 0.002, 2) - 0.5) * 90;
+    const wz = z + (fbm2D(x * 0.002 + 4.1, z * 0.002, 2) - 0.5) * 90;
+    const ridge = Math.pow(ridged2D(wx * 0.0032 + 1.4, wz * 0.0032 - 2.1, 5), 1.45);
+    const gully = ridged2D(wx * 0.0075 - 1.7, wz * 0.0075 + 2.9, 3);
     const base = fbm2D(x * 0.0018, z * 0.0018, 3);
-    let y = 18 + radial * (95 + ridge * 195 + base * 60);
+    let y = 18 + radial * (92 + ridge * 245 + gully * 48 + base * 52);
 
     // Keep northwest corridor slightly lower to frame the Fuji cone heroically
     const angle = Math.atan2(x, z);

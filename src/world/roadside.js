@@ -11,6 +11,26 @@ import { BRIDGE_CENTER, ROAD_HALF_WIDTH } from './terrain.js';
 export function buildRoadsideLifeAndTerraces(world, roadFrames, textures) {
   const group = new THREE.Group();
 
+  // Shared soft radial AO contact-shadow decal for bus stop, vending machines & vendor stalls
+  const aoC = document.createElement('canvas');
+  aoC.width = 64;
+  aoC.height = 64;
+  const aoCtx = aoC.getContext('2d');
+  const aoG = aoCtx.createRadialGradient(32, 32, 6, 32, 32, 31);
+  aoG.addColorStop(0.0, 'rgba(8, 10, 14, 0.5)');
+  aoG.addColorStop(0.65, 'rgba(8, 10, 14, 0.2)');
+  aoG.addColorStop(1.0, 'rgba(8, 10, 14, 0.0)');
+  aoCtx.fillStyle = aoG;
+  aoCtx.fillRect(0, 0, 64, 64);
+  const propAoMat = new THREE.MeshBasicMaterial({
+    map: new THREE.CanvasTexture(aoC),
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
   const lampGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfff0cc,
     emissive: 0xffd07a,
@@ -25,10 +45,10 @@ export function buildRoadsideLifeAndTerraces(world, roadFrames, textures) {
   buildCurveMirrorsAndSigns(group, roadFrames, textures);
 
   // 3. Village Bus Stop & Vending Machines right along the village high street
-  buildVillageBusStopAndVending(group, world, roadFrames, textures, lampGlowMat);
+  buildVillageBusStopAndVending(group, world, roadFrames, textures, lampGlowMat, propAoMat);
 
-  // 4. Stepped Rice Terraces (Tanada) on the sunny eastern-south slope
-  buildRiceTerraces(group, world);
+  // 4. Local Japanese roadside vendor stalls (yatai) along the open lakeside village shoulder
+  buildLocalVendorStalls(group, world, lampGlowMat, propAoMat);
 
   return { group, lampGlowMat };
 }
@@ -194,15 +214,15 @@ function buildCurveMirrorsAndSigns(group, roadFrames, textures) {
   }
 }
 
-function buildVillageBusStopAndVending(group, world, roadFrames, textures, lampGlowMat) {
-  // Choose a scenic road frame directly alongside the village street
-  const stopIdx = 28;
+function buildVillageBusStopAndVending(group, world, roadFrames, textures, lampGlowMat, propAoMat) {
+  // Choose an open scenic road edge right between the village plaza and lakeside
+  const stopIdx = 36;
   const f = roadFrames[stopIdx % roadFrames.length];
-  const side = -1; // Left side facing village
-  const bx = f.p.x + f.right.x * side * (ROAD_HALF_WIDTH + 2.5);
-  const bz = f.p.z + f.right.z * side * (ROAD_HALF_WIDTH + 2.5);
+  const side = 1; // Lakeside open edge opposite the dense house row
+  const bx = f.p.x + f.right.x * side * (ROAD_HALF_WIDTH + 2.6);
+  const bz = f.p.z + f.right.z * side * (ROAD_HALF_WIDTH + 2.6);
   const by = world.getHeightAt(bx, bz);
-  const yaw = Math.atan2(f.tangent.x, f.tangent.z);
+  const yaw = Math.atan2(f.tangent.x, f.tangent.z) + Math.PI;
 
   const shelter = new THREE.Group();
   shelter.position.set(bx, by, bz);
@@ -291,6 +311,12 @@ function buildVillageBusStopAndVending(group, world, roadFrames, textures, lampG
     box.position.y = 1.02;
     box.castShadow = true;
     g.add(box);
+    if (propAoMat) {
+      const vmAo = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.9), propAoMat);
+      vmAo.rotation.x = -Math.PI / 2;
+      vmAo.position.y = 0.05;
+      g.add(vmAo);
+    }
     g.position.set(ox, 0.1, oz);
     shelter.add(g);
   });
@@ -322,60 +348,106 @@ function buildVillageBusStopAndVending(group, world, roadFrames, textures, lampG
   group.add(ovVm);
 }
 
-// Sculptural stepped Japanese Rice Terraces (Tanada) nestled on the sunlit valley slope
-function buildRiceTerraces(group, world) {
-  const terraceGroup = new THREE.Group();
-  const centerX = 76;
-  const centerZ = 66;
-  const baseY = world.getHeightAt(centerX, centerZ) - 1.5;
+// Charming local Japanese roadside vendor stalls (yatai) neatly lined along the village shoulder
+function buildLocalVendorStalls(group, world, lampGlowMat, propAoMat) {
+  const up = new THREE.Vector3(0, 1, 0);
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.85 });
+  const counterMat = new THREE.MeshStandardMaterial({ color: 0xc29a68, roughness: 0.72 });
+  const crateMat = new THREE.MeshStandardMaterial({ color: 0xb08048, roughness: 0.88 });
+  const stoolMat = new THREE.MeshStandardMaterial({ color: 0x8f5232, roughness: 0.78 });
 
-  const bundMat = new THREE.MeshStandardMaterial({ color: 0x5c6142, roughness: 0.95 });
-  const paddyWaterMat = new THREE.MeshStandardMaterial({
-    color: 0x6f8f54,
-    roughness: 0.16,
-    metalness: 0.45,
-  });
-  const riceMat = new THREE.MeshStandardMaterial({ color: 0x99b349, roughness: 0.85 });
+  const stalls = [
+    { t: 0.082, side: 1, curtain: 0xc93a2b, goods: 0xf2b035 }, // Ramen / Taiyaki
+    { t: 0.095, side: 1, curtain: 0x2d4c7a, goods: 0xe66530 }, // Mikan / Produce
+    { t: 0.108, side: 1, curtain: 0x3e6b4a, goods: 0xe8d9b5 }, // Matcha / Dango
+    { t: 0.082, side: -1, curtain: 0xb85e24, goods: 0xd94832 }, // Street snack cart
+  ];
 
-  // 6 curving stepped paddy tiers descending gently toward the lake
-  for (let i = 0; i < 6; i++) {
-    const rOuter = 13 + i * 5.2;
-    const stepY = baseY + (5 - i) * 1.45;
-    const shape = new THREE.Shape();
-    shape.absarc(0, 0, rOuter, -0.55, 0.72, false);
-    shape.absarc(0, 0, Math.max(2, rOuter - 5.1), 0.72, -0.55, true);
+  for (const s of stalls) {
+    const p = world.roadCurve.getPointAt(s.t);
+    const tangent = world.roadCurve.getTangentAt(s.t).normalize();
+    const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
 
-    const wallGeo = new THREE.ExtrudeGeometry(shape, { depth: 2.8, bevelEnabled: false });
-    wallGeo.rotateX(Math.PI / 2);
-    const wall = new THREE.Mesh(wallGeo, bundMat);
-    wall.position.set(centerX - 18, stepY, centerZ + 12);
-    wall.rotation.y = Math.PI * 0.72;
-    wall.receiveShadow = true;
-    wall.castShadow = true;
-    terraceGroup.add(wall);
+    // Seat cleanly off the paved shoulder, facing the street
+    const offset = ROAD_HALF_WIDTH + 2.35;
+    const x = p.x + right.x * s.side * offset;
+    const z = p.z + right.z * s.side * offset;
+    const y = world.getHeightAt(x, z);
+    const yaw = Math.atan2(-right.x * s.side, -right.z * s.side);
 
-    // Reflective flooded rice paddy surface inside each tier
-    const waterGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.16, bevelEnabled: false });
-    waterGeo.rotateX(Math.PI / 2);
-    const water = new THREE.Mesh(waterGeo, paddyWaterMat);
-    water.position.set(centerX - 18, stepY + 0.08, centerZ + 12);
-    water.rotation.y = Math.PI * 0.72;
-    water.receiveShadow = true;
-    terraceGroup.add(water);
+    const g = new THREE.Group();
+    g.position.set(x, y - 0.1, z);
+    g.rotation.y = yaw;
 
-    // Lush golden-green rice sprout rows along the arc
-    const sproutCount = 12 + i * 3;
-    for (let s = 0; s < sproutCount; s++) {
-      const a = -0.45 + (s / (sproutCount - 1)) * 1.05;
-      const rad = rOuter - 2.6;
-      const sx = Math.cos(a) * rad;
-      const sz = Math.sin(a) * rad;
-      const tuft = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.42, 0.85), riceMat);
-      tuft.position.set(sx, 0.25, sz);
-      tuft.rotation.y = -a;
-      water.add(tuft);
+    // Wooden base platform
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.35, 1.9), woodMat);
+    floor.position.y = 0.18;
+    floor.receiveShadow = true;
+    g.add(floor);
+    if (propAoMat) {
+      const sAo = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 3.0), propAoMat);
+      sAo.rotation.x = -Math.PI / 2;
+      sAo.position.y = 0.04;
+      g.add(sAo);
     }
-  }
 
-  group.add(terraceGroup);
+    // 4 corner timber posts
+    for (const sx of [-1.5, 1.5]) {
+      for (const sz of [-0.75, 0.75]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.55, 0.14), woodMat);
+        post.position.set(sx, 1.45, sz);
+        post.castShadow = true;
+        g.add(post);
+      }
+    }
+
+    // Service counter facing the road (+Z local)
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.85, 0.7), counterMat);
+    counter.position.set(0, 0.78, 0.45);
+    counter.castShadow = true;
+    g.add(counter);
+
+    // Colorful noren curtain panels along upper front
+    const norenMat = new THREE.MeshStandardMaterial({ color: s.curtain, roughness: 0.78 });
+    for (let i = -1; i <= 1; i++) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.56, 0.08), norenMat);
+      panel.position.set(i * 0.96, 2.28, 0.78);
+      g.add(panel);
+    }
+
+    // Sloped canvas/wood awning roof
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 2.35), norenMat);
+    awning.position.set(0, 2.75, 0.08);
+    awning.rotation.x = 0.18;
+    awning.castShadow = true;
+    g.add(awning);
+
+    // Goods crates displayed on counter
+    const goodsMat = new THREE.MeshStandardMaterial({ color: s.goods, roughness: 0.6 });
+    for (const gx of [-0.85, 0.0, 0.85]) {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.24, 0.45), crateMat);
+      crate.position.set(gx, 1.32, 0.48);
+      g.add(crate);
+      const item = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.34), goodsMat);
+      item.position.set(gx, 1.48, 0.48);
+      g.add(item);
+    }
+
+    // Glowing hanging chochin lanterns at both front corners
+    for (const lx of [-1.45, 1.45]) {
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), lampGlowMat);
+      lantern.scale.set(0.85, 1.3, 0.85);
+      lantern.position.set(lx, 2.15, 0.98);
+      g.add(lantern);
+    }
+
+    // Two little wooden stools in front of the counter
+    for (const stx of [-0.7, 0.7]) {
+      const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.2, 0.48, 8), stoolMat);
+      stool.position.set(stx, 0.24, 1.18);
+      g.add(stool);
+    }
+
+    group.add(g);
+  }
 }

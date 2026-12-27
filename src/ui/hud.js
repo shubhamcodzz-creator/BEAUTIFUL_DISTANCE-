@@ -8,7 +8,7 @@ export function createHUD({ presets, lightingModes, initialPreset, initialLighti
   titleBadge.innerHTML = `
     <span class="jp-sub">黒川渓谷 · KUROKAWA VALLEY</span>
     <h1>Japanese Mountain Touge</h1>
-    <span class="meta">Map Preview · Free Roam Camera</span>
+    <span class="meta">Drive Mode · Keep Left</span>
   `;
   root.appendChild(titleBadge);
 
@@ -48,11 +48,31 @@ export function createHUD({ presets, lightingModes, initialPreset, initialLighti
   }
   root.appendChild(camBar);
 
-  // Subtle interaction hint
-  const hint = document.createElement('div');
-  hint.className = 'hint-pill';
-  hint.textContent = 'Drag to orbit · Scroll to zoom · Right-drag to pan';
-  root.appendChild(hint);
+  // Left driving keybind strip
+  const controlsPill = document.createElement('div');
+  controlsPill.className = 'controls-pill';
+  controlsPill.textContent = 'WASD Drive · Space Handbrake · C Cam · M Map · R Reset';
+  root.appendChild(controlsPill);
+
+  // Bottom-right digital speedometer card
+  const speedo = document.createElement('div');
+  speedo.className = 'speedo-card';
+  speedo.innerHTML = `
+    <div class="speedo-top">
+      <span class="speedo-gear" id="speedo-gear">N</span>
+      <span class="speedo-val" id="speedo-val">0</span>
+    </div>
+    <div class="speedo-unit">km/h</div>
+    <div class="speedo-bar"><div class="speedo-bar-fill" id="speedo-bar-fill"></div></div>
+    <div class="speedo-meta"><span id="speedo-cam">Chase Cam</span><span id="speedo-fps">60 fps</span></div>
+  `;
+  root.appendChild(speedo);
+
+  const gearEl = speedo.querySelector('#speedo-gear');
+  const valEl = speedo.querySelector('#speedo-val');
+  const barEl = speedo.querySelector('#speedo-bar-fill');
+  const camEl = speedo.querySelector('#speedo-cam');
+  const fpsEl = speedo.querySelector('#speedo-fps');
 
   return {
     setActivePreset(key) {
@@ -60,6 +80,13 @@ export function createHUD({ presets, lightingModes, initialPreset, initialLighti
     },
     setActiveLighting(key) {
       timeButtons.forEach((b, k) => b.classList.toggle('active', k === key));
+    },
+    updateSpeedometer({ kmh, gear, camLabel, fps }) {
+      valEl.textContent = String(kmh);
+      gearEl.textContent = gear;
+      barEl.style.width = `${Math.min(100, (kmh / 150) * 100)}%`;
+      if (camLabel) camEl.textContent = camLabel;
+      if (fps !== undefined) fpsEl.textContent = `${fps} fps`;
     },
   };
 }

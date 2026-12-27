@@ -19,10 +19,76 @@ function finalizeTexture(canvas, { srgb = true, repeat = [1, 1], anisotropy = 8 
   return tex;
 }
 
+function loadPBRSet(basePath, { repeat = [1, 1], anisotropy = 6 } = {}) {
+  const loader = new THREE.TextureLoader();
+  const setup = (file, srgb) => {
+    const tex = loader.load(`${basePath}/${file}`);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeat[0], repeat[1]);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = anisotropy;
+    if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+  return {
+    map: setup('albedo.jpg', true),
+    normalMap: setup('normal.jpg', false),
+    roughnessMap: setup('roughness.jpg', false),
+  };
+}
+
+function createRoadMarkingsOverlay() {
+  const w = 512;
+  const h = 512;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(4141);
+  ctx.clearRect(0, 0, w, h);
+
+  // Crisp wide white shoulder lines
+  ctx.fillStyle = 'rgba(246, 244, 238, 0.94)';
+  ctx.fillRect(22, 0, 14, h);
+  ctx.fillRect(w - 36, 0, 14, h);
+
+  // Bold Japanese touge double-yellow center line
+  ctx.fillStyle = 'rgba(242, 186, 52, 0.96)';
+  ctx.fillRect(w / 2 - 14, 0, 10, h);
+  ctx.fillRect(w / 2 + 4, 0, 10, h);
+
+  // Subtle realistic paint wear flecks
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 420; i++) {
+    const x = rand() < 0.5 ? w / 2 - 14 + rand() * 28 : rand() < 0.5 ? 22 + rand() * 14 : w - 36 + rand() * 14;
+    const y = rand() * h;
+    ctx.fillStyle = `rgba(0,0,0,${0.12 + rand() * 0.25})`;
+    ctx.fillRect(x, y, 2 + rand() * 3, 2 + rand() * 4);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1], anisotropy: 4 });
+}
+
 export function createProceduralTextures() {
   return {
     asphalt: createAsphaltTextures(),
+    asphaltPBR: loadPBRSet('./assets/textures/asphalt', { repeat: [1, 1], anisotropy: 4 }),
+    gravelPBR: loadPBRSet('./assets/textures/gravel', { repeat: [1, 1], anisotropy: 4 }),
+    rockPBR: loadPBRSet('./assets/textures/rock', { repeat: [1, 1], anisotropy: 4 }),
+    groundPBR: loadPBRSet('./assets/textures/ground', { repeat: [1, 1], anisotropy: 4 }),
+    roadMarkings: createRoadMarkingsOverlay(),
     terrainDetail: createTerrainDetailTexture(),
+    terrainRock: createTerrainRockTexture(),
+    terrainMoss: createTerrainMossTexture(),
+    terrainSnow: createTerrainSnowTexture(),
+    cedarFoliage: createCedarFoliageAlphaTexture(),
+    mapleFoliage: createMapleFoliageAlphaTexture(),
+    ginkgoFoliage: createGinkgoFoliageAlphaTexture(),
+    grassCard: createGrassCardAlphaTexture(),
+    sakuraFoliage: createSakuraFoliageAlphaTexture(),
+    flowerCard: createFlowerPatchAlphaTexture(),
     roofTile: createKawaraRoofTextures(),
     plasterWall: createPlasterWallTexture(),
     darkTimber: createDarkTimberTexture(),
@@ -49,12 +115,12 @@ function createAsphaltTextures() {
   const rCtx = roughCanvas.getContext('2d');
   const rand = mulberry32(101);
 
-  // Base weathered slate asphalt (brightened slightly for strong sunlit legibility)
+  // Base weathered matte slate asphalt (rough, non-glossy)
   cCtx.fillStyle = '#484c54';
   cCtx.fillRect(0, 0, w, h);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, w, h);
-  rCtx.fillStyle = '#c0c0c0';
+  rCtx.fillStyle = '#eaeaea';
   rCtx.fillRect(0, 0, w, h);
 
   // Subtle tire wear lanes (two per lane)
@@ -412,4 +478,496 @@ function createBusStopSignTexture() {
   ctx.font = 'bold 18px sans-serif';
   ctx.fillText('BUS', 64, 106);
   return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
+}
+
+// Tileable procedural volcanic basalt rock with horizontal strata cracks for steep cliffs
+function createTerrainRockTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(808);
+
+  ctx.fillStyle = '#5c5b60';
+  ctx.fillRect(0, 0, s, s);
+
+  // Layered sedimentary / volcanic horizontal strata bands
+  for (let y = 0; y < s; y += 6) {
+    const shade = 70 + Math.floor(rand() * 44);
+    const warm = Math.floor((rand() - 0.5) * 14);
+    ctx.fillStyle = `rgba(${shade + warm},${shade},${shade - warm * 0.5},0.55)`;
+    ctx.fillRect(0, y, s, 4 + rand() * 8);
+  }
+
+  // Fractured angular rock facets
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * s;
+    const y = rand() * s;
+    const w = 14 + rand() * 42;
+    const h = 8 + rand() * 24;
+    const v = 54 + Math.floor(rand() * 68);
+    ctx.fillStyle = `rgba(${v},${v - 1},${v + 2},0.34)`;
+    ctx.fillRect(x, y, w, h);
+    if (x + w > s) ctx.fillRect(x - s, y, w, h);
+  }
+
+  // Dark horizontal & vertical fracture lines
+  ctx.strokeStyle = 'rgba(26, 26, 30, 0.55)';
+  for (let i = 0; i < 90; i++) {
+    const y = rand() * s;
+    ctx.lineWidth = 1 + rand() * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    for (let x = 32; x <= s; x += 32) {
+      ctx.lineTo(x, y + (rand() - 0.5) * 10);
+    }
+    ctx.stroke();
+  }
+
+  // Mineral quartz speckles
+  for (let i = 0; i < 14000; i++) {
+    const x = rand() * s;
+    const y = rand() * s;
+    const v = 120 + Math.floor(rand() * 75);
+    ctx.fillStyle = `rgba(${v},${v - 2},${v - 5},0.16)`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
+}
+
+// Tileable velvety deep forest moss with clumped damp patches and warm lichen specks
+function createTerrainMossTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(909);
+
+  ctx.fillStyle = '#364f2a';
+  ctx.fillRect(0, 0, s, s);
+
+  // Overlapping soft moss pillows
+  for (let i = 0; i < 1800; i++) {
+    const x = rand() * s;
+    const y = rand() * s;
+    const r = 6 + rand() * 18;
+    const g = 74 + Math.floor(rand() * 52);
+    const rv = 42 + Math.floor(rand() * 34);
+    const b = 28 + Math.floor(rand() * 20);
+    ctx.fillStyle = `rgba(${rv},${g},${b},0.32)`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    if (x + r > s) {
+      ctx.beginPath();
+      ctx.arc(x - s, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (y + r > s) {
+      ctx.beginPath();
+      ctx.arc(x, y - s, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Fine velvety bryophyte tufts
+  for (let i = 0; i < 16000; i++) {
+    const x = rand() * s;
+    const y = rand() * s;
+    const bright = rand() > 0.45;
+    ctx.fillStyle = bright ? 'rgba(112, 148, 66, 0.25)' : 'rgba(28, 44, 22, 0.28)';
+    ctx.fillRect(x, y, 2 + rand() * 2, 2 + rand() * 2);
+  }
+
+  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
+}
+
+// Tileable crisp alpine snow with subtle wind-scoured cool-blue drifts & frost grain
+function createTerrainSnowTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1010);
+
+  ctx.fillStyle = '#e8eef5';
+  ctx.fillRect(0, 0, s, s);
+
+  // Subtle sculpted wind-drift shadow bands
+  for (let i = 0; i < 65; i++) {
+    const x = rand() * s;
+    const y = rand() * s;
+    const w = 60 + rand() * 140;
+    const h = 14 + rand() * 34;
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, 'rgba(182, 200, 224, 0)');
+    grad.addColorStop(0.5, 'rgba(176, 196, 222, 0.28)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0.25)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+    if (x + w > s) ctx.fillRect(x - s, y, w, h);
+  }
+
+  // Sparkling fine snow crystal grain
+  for (let i = 0; i < 16000; i++) {
+    const x = rand() * s;
+    const y = rand() * s;
+    ctx.fillStyle = rand() > 0.3 ? 'rgba(255, 255, 255, 0.42)' : 'rgba(186, 204, 226, 0.22)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
+}
+
+// Alpha-cut feathery Japanese cedar (sugi) needle bough spray
+function createCedarFoliageAlphaTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1111);
+  ctx.clearRect(0, 0, s, s);
+
+  // Draw a layered fan of woody twigs lined with crisp needles
+  function drawTwig(x0, y0, angle, len, width, depth) {
+    const x1 = x0 + Math.cos(angle) * len;
+    const y1 = y0 + Math.sin(angle) * len;
+    ctx.strokeStyle = depth === 0 ? '#4d3a2c' : '#3a4a2b';
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    const needleCount = Math.floor(len / 5.5);
+    for (let i = 1; i <= needleCount; i++) {
+      const t = i / needleCount;
+      const nx = x0 + (x1 - x0) * t;
+      const ny = y0 + (y1 - y0) * t;
+      const nLen = (14 + rand() * 14) * (1.0 - t * 0.42);
+      for (const side of [-1, 1]) {
+        const na = angle + side * (0.62 + rand() * 0.25);
+        const shade = 185 + Math.floor(rand() * 70);
+        // Light neutral green so per-instance vertex/instance color tints naturally
+        ctx.strokeStyle = `rgb(${Math.floor(shade * 0.72)},${shade},${Math.floor(shade * 0.68)})`;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(nx, ny);
+        ctx.lineTo(nx + Math.cos(na) * nLen, ny + Math.sin(na) * nLen);
+        ctx.stroke();
+      }
+    }
+
+    if (depth > 0) {
+      const subCount = 5;
+      for (let i = 1; i <= subCount; i++) {
+        const t = 0.2 + (i / subCount) * 0.72;
+        const sx = x0 + (x1 - x0) * t;
+        const sy = y0 + (y1 - y0) * t;
+        for (const side of [-1, 1]) {
+          drawTwig(sx, sy, angle + side * (0.58 + rand() * 0.2), len * (0.48 - t * 0.16), width * 0.65, depth - 1);
+        }
+      }
+    }
+  }
+
+  // Central upward-radiating bough spray anchored at bottom center
+  drawTwig(s * 0.5, s * 0.94, -Math.PI / 2, s * 0.8, 9, 2);
+  drawTwig(s * 0.5, s * 0.88, -Math.PI / 2 - 0.52, s * 0.58, 7, 1);
+  drawTwig(s * 0.5, s * 0.88, -Math.PI / 2 + 0.52, s * 0.58, 7, 1);
+  drawTwig(s * 0.5, s * 0.82, -Math.PI / 2 - 0.92, s * 0.42, 6, 1);
+  drawTwig(s * 0.5, s * 0.82, -Math.PI / 2 + 0.92, s * 0.42, 6, 1);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Alpha-cut Japanese maple (momiji) multi-lobed leaf sprig cluster
+function createMapleFoliageAlphaTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1212);
+  ctx.clearRect(0, 0, s, s);
+
+  function drawMapleLeaf(cx, cy, radius, rot, shade) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.fillStyle = `rgb(${shade},${Math.floor(shade * 0.94)},${Math.floor(shade * 0.9)})`;
+    ctx.beginPath();
+    const lobes = 7;
+    for (let i = 0; i < lobes * 2; i++) {
+      const a = (i / (lobes * 2)) * Math.PI * 2 - Math.PI / 2;
+      const isTip = i % 2 === 0;
+      const lobeLen = i === 0 ? radius * 1.15 : isTip ? radius * (0.72 + (lobes - Math.abs(i / 2 - 3)) * 0.06) : radius * 0.28;
+      const px = Math.cos(a) * lobeLen;
+      const py = Math.sin(a) * lobeLen;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Slender dark twigs radiating through the cluster
+  ctx.strokeStyle = 'rgba(72, 54, 44, 0.92)';
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI * 0.88 + (i / 5) * Math.PI * 0.76;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.5, s * 0.86);
+    ctx.lineTo(s * 0.5 + Math.cos(a) * (160 + rand() * 90), s * 0.86 + Math.sin(a) * (160 + rand() * 90));
+    ctx.stroke();
+  }
+
+  // Dense airy cloud of palmate leaves with transparent sky gaps
+  for (let i = 0; i < 48; i++) {
+    const a = rand() * Math.PI * 2;
+    const dist = Math.sqrt(rand()) * 175;
+    const cx = s * 0.5 + Math.cos(a) * dist;
+    const cy = s * 0.48 + Math.sin(a) * dist * 0.9;
+    const r = 28 + rand() * 24;
+    const shade = 205 + Math.floor(rand() * 50);
+    drawMapleLeaf(cx, cy, r, rand() * Math.PI * 2, shade);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Alpha-cut golden ginkgo fan-shaped leaf sprig cluster
+function createGinkgoFoliageAlphaTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1313);
+  ctx.clearRect(0, 0, s, s);
+
+  function drawFanLeaf(cx, cy, r, rot, shade) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.fillStyle = `rgb(${shade},${shade},${Math.floor(shade * 0.85)})`;
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.35);
+    ctx.arc(0, 0, r, Math.PI * 0.16, Math.PI * 0.84, true);
+    ctx.closePath();
+    ctx.fill();
+    // Classic ginkgo center notch
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.35);
+    ctx.lineTo(-r * 0.1, -r * 1.05);
+    ctx.lineTo(r * 0.1, -r * 1.05);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = 'rgba(84, 68, 48, 0.9)';
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI * 0.82 + (i / 4) * Math.PI * 0.64;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.5, s * 0.86);
+    ctx.lineTo(s * 0.5 + Math.cos(a) * (150 + rand() * 85), s * 0.86 + Math.sin(a) * (150 + rand() * 85));
+    ctx.stroke();
+  }
+
+  for (let i = 0; i < 52; i++) {
+    const a = rand() * Math.PI * 2;
+    const dist = Math.sqrt(rand()) * 175;
+    const cx = s * 0.5 + Math.cos(a) * dist;
+    const cy = s * 0.48 + Math.sin(a) * dist * 0.9;
+    const r = 26 + rand() * 22;
+    const shade = 205 + Math.floor(rand() * 50);
+    drawFanLeaf(cx, cy, r, rand() * Math.PI * 2, shade);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// High-res alpha-cut natural grass clump card: thin gracefully curved blades of varied heights & tones
+function createGrassCardAlphaTexture() {
+  const w = 512;
+  const h = 512;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1414);
+  ctx.clearRect(0, 0, w, h);
+
+  const bladeCount = 30;
+  for (let i = 0; i < bladeCount; i++) {
+    // Cluster roots organically around bottom center
+    const rootSpread = (rand() - 0.5) * 230;
+    const x0 = w * 0.5 + rootSpread;
+    const y0 = h + 8;
+
+    const bladeH = 145 + Math.pow(rand(), 0.72) * 330;
+    const lean = (rootSpread / 115) * (65 + rand() * 85) + (rand() - 0.5) * 90;
+    const cx = x0 + lean * 0.25;
+    const cy = y0 - bladeH * 0.55;
+    const x1 = x0 + lean;
+    const y1 = y0 - bladeH;
+
+    const halfBase = 5.5 + rand() * 6.5;
+
+    // Neutral-bright botanical gradient so per-instance color tints cleanly while darker root blends with ground
+    const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+    const isDryTip = rand() < 0.28;
+    const rBase = Math.floor(88 + rand() * 24);
+    const gBase = Math.floor(104 + rand() * 28);
+    const bBase = Math.floor(62 + rand() * 18);
+    grad.addColorStop(0.0, `rgb(${rBase},${gBase},${bBase})`);
+    grad.addColorStop(0.45, `rgb(${Math.floor(rBase + 58)},${Math.floor(gBase + 72)},${Math.floor(bBase + 38)})`);
+    if (isDryTip) {
+      grad.addColorStop(1.0, `rgb(245, 226, 152)`);
+    } else {
+      grad.addColorStop(1.0, `rgb(218, 240, 166)`);
+    }
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(x0 - halfBase, y0);
+    ctx.quadraticCurveTo(cx - halfBase * 0.48, cy, x1, y1);
+    ctx.quadraticCurveTo(cx + halfBase * 0.48, cy, x0 + halfBase, y0);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Delicate alpha-cut Japanese cherry blossom (sakura) twig cluster
+function createSakuraFoliageAlphaTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1515);
+  ctx.clearRect(0, 0, s, s);
+
+  function drawBlossom(cx, cy, r, rot, pinkBias) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    const rv = 250;
+    const gv = Math.floor(206 + (1 - pinkBias) * 32);
+    const bv = Math.floor(218 + (1 - pinkBias) * 26);
+    ctx.fillStyle = `rgb(${rv},${gv},${bv})`;
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.ellipse(Math.cos(a) * r * 0.56, Math.sin(a) * r * 0.56, r * 0.52, r * 0.34, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Delicate warm rose-gold stamen center
+    ctx.fillStyle = '#e88ea0';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Slender dark cherry twigs
+  ctx.strokeStyle = 'rgba(68, 46, 44, 0.92)';
+  ctx.lineWidth = 4.5;
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI * 0.88 + (i / 5) * Math.PI * 0.76;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.5, s * 0.88);
+    ctx.lineTo(s * 0.5 + Math.cos(a) * (155 + rand() * 88), s * 0.88 + Math.sin(a) * (155 + rand() * 88));
+    ctx.stroke();
+  }
+
+  // Airy clusters of 5-petal sakura blossoms
+  for (let i = 0; i < 56; i++) {
+    const a = rand() * Math.PI * 2;
+    const dist = Math.sqrt(rand()) * 172;
+    const cx = s * 0.5 + Math.cos(a) * dist;
+    const cy = s * 0.48 + Math.sin(a) * dist * 0.88;
+    drawBlossom(cx, cy, 20 + rand() * 18, rand() * Math.PI * 2, rand());
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Feathery alpha-cut wildflower patch card (slender stems + pink, white, cream & golden blooms)
+function createFlowerPatchAlphaTexture() {
+  const s = 512;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(1616);
+  ctx.clearRect(0, 0, s, s);
+
+  const stemColors = ['#4d6b34', '#5c7a3a', '#3f5c2d'];
+  const petalColors = ['#f6b3c2', '#fff7eb', '#ffd872', '#e890ab', '#f2e0ff'];
+
+  // Slender green stems fanning upward
+  const count = 24;
+  const heads = [];
+  for (let i = 0; i < count; i++) {
+    const spread = (rand() - 0.5) * 260;
+    const x0 = s * 0.5 + spread;
+    const y0 = s + 6;
+    const h = 155 + rand() * 255;
+    const lean = (spread / 130) * 55 + (rand() - 0.5) * 70;
+    const x1 = x0 + lean;
+    const y1 = y0 - h;
+    ctx.strokeStyle = stemColors[Math.floor(rand() * stemColors.length)];
+    ctx.lineWidth = 4.5 + rand() * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x0 + lean * 0.35, y0 - h * 0.55, x1, y1);
+    ctx.stroke();
+    heads.push({ x: x1, y: y1, r: 16 + rand() * 14, color: petalColors[Math.floor(rand() * petalColors.length)] });
+  }
+
+  // Delicate multi-petal blooms on top of each stem
+  for (const fl of heads) {
+    ctx.save();
+    ctx.translate(fl.x, fl.y);
+    ctx.rotate(rand() * Math.PI * 2);
+    ctx.fillStyle = fl.color;
+    const petals = 5 + Math.floor(rand() * 3);
+    for (let p = 0; p < petals; p++) {
+      const a = (p / petals) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.ellipse(Math.cos(a) * fl.r * 0.58, Math.sin(a) * fl.r * 0.58, fl.r * 0.54, fl.r * 0.34, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#f2b838';
+    ctx.beginPath();
+    ctx.arc(0, 0, fl.r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
 }

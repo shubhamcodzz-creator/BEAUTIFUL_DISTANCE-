@@ -16,6 +16,7 @@ export function buildRoadAndBridge(world, textures) {
 
   const apronPos = [];
   const apronNorm = [];
+  const apronUvs = [];
   const apronIdx = [];
 
   const curveFrames = [];
@@ -31,8 +32,8 @@ export function buildRoadAndBridge(world, textures) {
 
     curveFrames.push({ p, tangent, right, normal, t, isBridge });
 
-    // Lift slightly above graded terrain with polygonOffset so markings stay razor sharp
-    const lift = 0.28;
+    // Lift cleanly above graded terrain with polygonOffset so markings stay razor sharp on curves
+    const lift = 0.42;
     const lx = p.x - right.x * halfW;
     const ly = p.y - right.y * halfW + lift;
     const lz = p.z - right.z * halfW;
@@ -61,13 +62,16 @@ export function buildRoadAndBridge(world, textures) {
       right.x, 0.45, right.z,
       right.x, 0.45, right.z
     );
+    const gv = (i / segments) * (curveLength / 6);
+    apronUvs.push(0, gv, 1, gv, 0, gv, 1, gv);
 
     if (i < segments) {
       const a = i * 2;
       const b = a + 1;
       const c = a + 2;
       const d = a + 3;
-      indices.push(a, c, b, b, c, d);
+      // Upward-facing (+Y) winding: (b - a) x (c - a) = right x tangent = +up
+      indices.push(a, b, c, b, d, c);
 
       const s = i * 4;
       apronIdx.push(s, s + 1, s + 4, s + 1, s + 5, s + 4);
@@ -81,16 +85,22 @@ export function buildRoadAndBridge(world, textures) {
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   roadGeo.setIndex(indices);
 
+  // Real Poly Haven 1K CC0 PBR Asphalt (tarmac grain + normal micro-bumps + matte roughness)
+  const asphaltPBR = textures.asphaltPBR || textures.asphalt;
   const roadMat = new THREE.MeshStandardMaterial({
-    map: textures.asphalt.map,
-    bumpMap: textures.asphalt.bumpMap,
-    bumpScale: 0.05,
-    roughnessMap: textures.asphalt.roughnessMap,
-    roughness: 0.84,
-    metalness: 0.05,
+    map: asphaltPBR.map,
+    normalMap: asphaltPBR.normalMap,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: asphaltPBR.roughnessMap,
+    roughness: 0.9,
+    metalness: 0.0,
+    color: 0xb8bcc2,
+    emissive: 0x10141a,
+    emissiveIntensity: 0.18,
+    side: THREE.DoubleSide,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -98,13 +108,39 @@ export function buildRoadAndBridge(world, textures) {
   roadMesh.castShadow = false;
   group.add(roadMesh);
 
+  // Crisp painted Japanese lane markings ribbon layered cleanly over the real PBR tarmac
+  if (textures.roadMarkings) {
+    const markingsMat = new THREE.MeshStandardMaterial({
+      map: textures.roadMarkings,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.78,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const markingsMesh = new THREE.Mesh(roadGeo, markingsMat);
+    markingsMesh.position.y = 0.025;
+    markingsMesh.receiveShadow = true;
+    markingsMesh.renderOrder = 1;
+    group.add(markingsMesh);
+  }
+
   const apronGeo = new THREE.BufferGeometry();
   apronGeo.setAttribute('position', new THREE.Float32BufferAttribute(apronPos, 3));
   apronGeo.setAttribute('normal', new THREE.Float32BufferAttribute(apronNorm, 3));
+  apronGeo.setAttribute('uv', new THREE.Float32BufferAttribute(apronUvs, 2));
   apronGeo.setIndex(apronIdx);
+  const gravelPBR = textures.gravelPBR;
   const apronMat = new THREE.MeshStandardMaterial({
-    color: 0x4f4b46,
+    map: gravelPBR ? gravelPBR.map : undefined,
+    normalMap: gravelPBR ? gravelPBR.normalMap : undefined,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    roughnessMap: gravelPBR ? gravelPBR.roughnessMap : undefined,
+    color: gravelPBR ? 0xffffff : 0x5c5750,
     roughness: 0.96,
+    metalness: 0.0,
     side: THREE.DoubleSide,
   });
   const apronMesh = new THREE.Mesh(apronGeo, apronMat);
@@ -129,6 +165,7 @@ export function buildRoadAndBridge(world, textures) {
   const railMatrices = [];
   const chevronMatrices = [];
   const lampPositions = [];
+  const guardrailColliders = [];
 
   const dummy = new THREE.Object3D();
   const stepStride = 2;
@@ -139,6 +176,8 @@ export function buildRoadAndBridge(world, textures) {
     const fPrev = curveFrames[(i - stepStride + segments) % segments];
 
     if (f.isBridge) continue;
+    // Skip guardrails directly inside the village high street so houses & bus stop stay open
+    if (Math.hypot(f.p.x - (-78), f.p.z - 54) < 30) continue;
 
     // Estimate signed curvature
     const cross = new THREE.Vector3().crossVectors(fPrev.tangent, fNext.tangent);
@@ -200,12 +239,16 @@ export function buildRoadAndBridge(world, textures) {
     postMatrices.forEach((m, idx) => postInst.setMatrixAt(idx, m));
     postInst.castShadow = true;
     postInst.receiveShadow = true;
+    postInst.computeBoundingSphere();
+    postInst.frustumCulled = false;
     group.add(postInst);
 
     const railInst = new THREE.InstancedMesh(railGeo, railMat, railMatrices.length);
     railMatrices.forEach((m, idx) => railInst.setMatrixAt(idx, m));
     railInst.castShadow = true;
     railInst.receiveShadow = true;
+    railInst.computeBoundingSphere();
+    railInst.frustumCulled = false;
     group.add(railInst);
   }
 
@@ -219,6 +262,8 @@ export function buildRoadAndBridge(world, textures) {
     const signInst = new THREE.InstancedMesh(signGeo, signMat, chevronMatrices.length);
     chevronMatrices.forEach((m, idx) => signInst.setMatrixAt(idx, m));
     signInst.castShadow = true;
+    signInst.computeBoundingSphere();
+    signInst.frustumCulled = false;
     group.add(signInst);
 
     const poleGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.35, 6);
@@ -233,6 +278,8 @@ export function buildRoadAndBridge(world, textures) {
       pMat4.compose(posTmp, qTmp, sTmp);
       poleInst.setMatrixAt(idx, pMat4);
     });
+    poleInst.computeBoundingSphere();
+    poleInst.frustumCulled = false;
     group.add(poleInst);
   }
 
@@ -276,14 +323,45 @@ export function buildRoadAndBridge(world, textures) {
   }
   group.add(lampGroup);
 
+  // Build tall, continuous, overlapping invisible guardrail walls along BOTH sides of the entire loop
+  // so the car slides cleanly along them and can NEVER snag, launch over, or fall off the road!
+  for (let i = 0; i < segments; i += 2) {
+    const fA = curveFrames[i];
+    const fB = curveFrames[(i + 2) % segments];
+    const segLen = fA.p.distanceTo(fB.p);
+    const midX = (fA.p.x + fB.p.x) * 0.5;
+    const midY = (fA.p.y + fB.p.y) * 0.5;
+    const midZ = (fA.p.z + fB.p.z) * 0.5;
+    const dirX = fB.p.x - fA.p.x;
+    const dirZ = fB.p.z - fA.p.z;
+    const yaw = Math.atan2(dirX, dirZ);
+    const rX = (fA.right.x + fB.right.x) * 0.5;
+    const rZ = (fA.right.z + fB.right.z) * 0.5;
+    const rLen = Math.hypot(rX, rZ) || 1;
+    const isVillage = Math.hypot(midX - (-78), midZ - 54) < 30;
+    const wallOffset = isVillage ? halfW + 1.35 : halfW + 0.72;
+
+    for (const side of [-1, 1]) {
+      guardrailColliders.push({
+        x: midX + (rX / rLen) * side * wallOffset,
+        y: midY + 2.2,
+        z: midZ + (rZ / rLen) * side * wallOffset,
+        yaw,
+        hx: 0.65,
+        hy: 4.5, // tall wall so car can never launch over
+        hz: segLen * 0.72, // generous overlap eliminates gaps on curves
+      });
+    }
+  }
+
   // Build scenic arched stone & vermilion bridge across the north cove inlet
-  const bridge = buildCoveBridge(curveFrames, textures, lampBulbMat);
+  const bridge = buildCoveBridge(curveFrames, textures, lampBulbMat, guardrailColliders);
   group.add(bridge);
 
-  return { group, lampBulbMat, curveFrames };
+  return { group, lampBulbMat, curveFrames, roadGeo, guardrailColliders };
 }
 
-function buildCoveBridge(curveFrames, textures, lampBulbMat) {
+function buildCoveBridge(curveFrames, textures, lampBulbMat, guardrailColliders) {
   const bridgeGroup = new THREE.Group();
   const bridgeFrames = curveFrames.filter((f) => f.isBridge);
   if (bridgeFrames.length < 4) return bridgeGroup;
@@ -330,6 +408,17 @@ function buildCoveBridge(curveFrames, textures, lampBulbMat) {
     bridgeGroup.add(pier);
   }
 
+  // Solid structural concrete/stone bridge deck slab under the asphalt road surface
+  const deckSlabMat = new THREE.MeshStandardMaterial({
+    color: 0x5c5e64,
+    roughness: 0.88,
+  });
+  const deckSlab = new THREE.Mesh(new THREE.BoxGeometry(width + 0.6, 0.55, span + 4), deckSlabMat);
+  deckSlab.position.set(0, deckY - 0.95, 0);
+  deckSlab.castShadow = true;
+  deckSlab.receiveShadow = true;
+  bridgeGroup.add(deckSlab);
+
   // Dramatic steel-vermilion arch rib beneath deck
   const archShape = new THREE.Shape();
   archShape.moveTo(-span * 0.42, WATER_LEVEL + 0.6);
@@ -358,6 +447,22 @@ function buildCoveBridge(curveFrames, textures, lampBulbMat) {
     const railMid = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, span + 2), vermilionMat);
     railMid.position.set(side * (width * 0.48), deckY + 0.65, 0);
     bridgeGroup.add(railMid);
+
+    // Solid bridge parapet collider along both sides
+    if (guardrailColliders) {
+      const localX = side * (width * 0.48);
+      const wx = mid.p.x + Math.cos(yaw) * localX;
+      const wz = mid.p.z - Math.sin(yaw) * localX;
+      guardrailColliders.push({
+        x: wx,
+        y: deckY + 0.9,
+        z: wz,
+        yaw,
+        hx: 0.45,
+        hy: 1.4,
+        hz: span * 0.52,
+      });
+    }
 
     // Baluster posts + glowing bridge finials
     for (let z = -span * 0.48; z <= span * 0.48 + 0.1; z += span * 0.16) {

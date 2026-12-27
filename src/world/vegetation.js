@@ -1,6 +1,11 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32, fbm2D } from './math.js';
 import { BRIDGE_CENTER, ROAD_HALF_WIDTH, VILLAGE_CENTER, WATER_LEVEL, WORLD_SIZE } from './terrain.js';
+
+const LOD_GRID = 4; // 4x4 spatial sectors for zero-allocation camera-distance LOD switching
+const LOD_DISTANCE = 205; // Keep high-detail alpha-cut foliage cleanly through medium range
+const LOD_HYSTERESIS = 18; // Prevents rapid popping/flickering when orbiting near the threshold
 
 export function buildVegetationAndRocks(world, textures) {
   const group = new THREE.Group();
@@ -9,6 +14,7 @@ export function buildVegetationAndRocks(world, textures) {
   const cedarTransforms = [];
   const mapleTransforms = [];
   const ginkgoTransforms = [];
+  const sakuraTransforms = [];
   const rockTransforms = [];
   const shrubTransforms = [];
 
@@ -34,9 +40,6 @@ export function buildVegetationAndRocks(world, textures) {
 
     // Keep bridge abutments and railings clear
     if (Math.hypot(x - BRIDGE_CENTER.x, z - BRIDGE_CENTER.y) < 28) return false;
-
-    // Keep stepped rice terraces (tanada) open to the sun
-    if (Math.hypot(x - 70, z - 70) < 34) return false;
 
     // Keep shrine knoll path clean
     const sDist = Math.hypot(x - (-116), z - 36);
@@ -69,29 +72,30 @@ export function buildVegetationAndRocks(world, textures) {
     const nearRoad = rInfo.dist < ROAD_HALF_WIDTH + 18;
     const nearLake = h < WATER_LEVEL + 8.5;
 
-    // Choose species organically:
-    // - Crimson Japanese maples & golden ginkgos cluster along roads, lake shores & village edges
-    // - Deep-green Japanese cedars (sugi) blanket the rising mountain slopes
     let type = 'cedar';
-    if ((nearRoad || nearLake) && rand() < 0.52) {
+    if ((nearRoad || nearLake) && rand() < 0.28) {
+      type = 'sakura';
+    } else if ((nearRoad || nearLake) && rand() < 0.52) {
       type = rand() < 0.72 ? 'maple' : 'ginkgo';
     } else if (groveNoise > 0.63 && h < 58 && rand() < 0.58) {
       type = rand() < 0.68 ? 'maple' : 'ginkgo';
     }
 
-    const scale = type === 'cedar' ? 0.8 + rand() * 0.85 : 0.75 + rand() * 0.65;
+    const scale = type === 'cedar' ? 0.85 + rand() * 0.82 : type === 'sakura' ? 0.84 + rand() * 0.58 : 0.78 + rand() * 0.65;
     const yaw = rand() * Math.PI * 2;
     const tiltX = (rand() - 0.5) * 0.06;
     const tiltZ = (rand() - 0.5) * 0.06;
 
     dummy.position.set(x, h - 0.28, z);
     dummy.rotation.set(tiltX, yaw, tiltZ);
-    dummy.scale.set(scale, scale * (0.9 + rand() * 0.22), scale);
+    dummy.scale.set(scale, scale * (0.92 + rand() * 0.2), scale);
     dummy.updateMatrix();
 
-    if (type === 'cedar') cedarTransforms.push(dummy.matrix.clone());
-    else if (type === 'maple') mapleTransforms.push(dummy.matrix.clone());
-    else ginkgoTransforms.push(dummy.matrix.clone());
+    const entry = { x, z, matrix: dummy.matrix.clone(), colorSeed: rand() };
+    if (type === 'cedar') cedarTransforms.push(entry);
+    else if (type === 'maple') mapleTransforms.push(entry);
+    else if (type === 'sakura') sakuraTransforms.push(entry);
+    else ginkgoTransforms.push(entry);
   }
 
   // Mossy basalt boulders along shoreline, cliffs, and road embankments
@@ -106,12 +110,15 @@ export function buildVegetationAndRocks(world, textures) {
 
     const nearShore = h < WATER_LEVEL + 3.5;
     const slope = 1.0 - world.getNormalAt(x, z).y;
-    if (!nearShore && slope < 0.16 && rand() > 0.25) continue;
+    // Skip boulders on steep cliffs so zero rocks float on slopes
+    if (slope > 0.24) continue;
+    if (!nearShore && slope < 0.14 && rand() > 0.25) continue;
 
-    const sx = 1.2 + rand() * 3.4;
-    const sy = 0.7 + rand() * 2.1;
-    const sz = 1.1 + rand() * 3.2;
-    dummy.position.set(x, h - sy * 0.28, z);
+    const sx = 1.2 + rand() * 3.0;
+    const sy = 0.7 + rand() * 1.8;
+    const sz = 1.1 + rand() * 2.8;
+    // Sink firmly into terrain so undersides never expose a gap
+    dummy.position.set(x, h - sy * 0.52, z);
     dummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
     dummy.scale.set(sx, sy, sz);
     dummy.updateMatrix();
@@ -143,63 +150,221 @@ export function buildVegetationAndRocks(world, textures) {
     roughness: 0.92,
   });
 
-  // 1. Japanese Cedar (Sugi) instanced meshes (trunk + 4 tiered cones)
-  if (cedarTransforms.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.42, 7.6, 6);
-    trunkGeo.translate(0, 3.8, 0);
-    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, cedarTransforms.length);
-    cedarTransforms.forEach((m, i) => trunkInst.setMatrixAt(i, m));
-    trunkInst.castShadow = true;
-    trunkInst.receiveShadow = true;
-    group.add(trunkInst);
+  // Alpha-cut botanical foliage materials
+  const cedarNearMat = new THREE.MeshStandardMaterial({
+    map: textures.cedarFoliage,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.84,
+    metalness: 0.0,
+  });
+  const cedarFarMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.9,
+  });
 
-    const cedarColors = [0x1f3b26, 0x26482c, 0x2d5030, 0x1c3422];
-    const tiers = [
-      { r: 3.1, h: 5.2, y: 4.8 },
-      { r: 2.55, h: 4.8, y: 7.4 },
-      { r: 1.95, h: 4.4, y: 9.8 },
-      { r: 1.25, h: 3.8, y: 12.1 },
-    ];
-    tiers.forEach((t, ti) => {
-      const coneGeo = new THREE.ConeGeometry(t.r, t.h, 7);
-      coneGeo.translate(0, t.y, 0);
-      const coneMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.88,
-      });
-      const inst = new THREE.InstancedMesh(coneGeo, coneMat, cedarTransforms.length);
-      const col = new THREE.Color();
-      cedarTransforms.forEach((m, i) => {
-        inst.setMatrixAt(i, m);
-        col.setHex(cedarColors[(i + ti) % cedarColors.length]);
-        col.offsetHSL(0, 0, (rand() - 0.5) * 0.04);
-        inst.setColorAt(i, col);
-      });
-      inst.castShadow = true;
-      inst.receiveShadow = true;
-      group.add(inst);
-    });
+  const mapleNearMat = new THREE.MeshStandardMaterial({
+    map: textures.mapleFoliage,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.8,
+  });
+  // Shared sun uniforms for lightweight subsurface scattering (SSS) translucency
+  const sssUniforms = {
+    uSunDir: { value: new THREE.Vector3(-0.7, 0.42, -0.58).normalize() },
+    uSunColor: { value: new THREE.Color(0xffd6a5) },
+  };
+
+  function applySubsurfaceScattering(mat, strength = 0.58, swayTimeUniform = null) {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSunDir = sssUniforms.uSunDir;
+      shader.uniforms.uSunColor = sssUniforms.uSunColor;
+      if (swayTimeUniform) shader.uniforms.uTime = swayTimeUniform;
+
+      if (swayTimeUniform) {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', `#include <common>\nuniform float uTime;`)
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            float tipWeight = clamp(position.y / 1.05, 0.0, 1.0);
+            tipWeight = tipWeight * tipWeight;
+            vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+            float phase = instPos.x * 0.19 + instPos.z * 0.15;
+            transformed.x += sin(uTime * 1.6 + phase) * 0.12 * tipWeight;
+            transformed.z += cos(uTime * 1.3 + phase * 0.8) * 0.08 * tipWeight;`
+          );
+      }
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;`
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          // Lightweight backlit subsurface scattering so sunlight glows softly through petals
+          vec3 sssL = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
+          vec3 sssV = normalize(vViewPosition);
+          float sssBack = pow(clamp(dot(sssV, -sssL), 0.0, 1.0), 2.8);
+          float sssWrap = clamp(dot(normal, sssL) * 0.5 + 0.5, 0.0, 1.0);
+          totalEmissiveRadiance += diffuseColor.rgb * uSunColor * (sssBack * 0.95 + sssWrap * 0.18) * ${strength.toFixed(2)};`
+        );
+    };
   }
 
-  // 2. Japanese Maple (Momiji) — layered warm crimson & burnt orange canopy clusters
-  buildBroadleafSpecies(
-    group,
+  const ginkgoNearMat = new THREE.MeshStandardMaterial({
+    map: textures.ginkgoFoliage,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.78,
+  });
+  const sakuraNearMat = new THREE.MeshStandardMaterial({
+    map: textures.sakuraFoliage,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.72,
+  });
+  applySubsurfaceScattering(sakuraNearMat, 0.62);
+  const broadleafFarMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.88,
+  });
+
+  // Build reusable merged geometries for Near (alpha-cut foliage cards) and Far (low-poly silhouette LOD)
+  const cedarTrunkGeo = new THREE.CylinderGeometry(0.14, 0.4, 8.8, 6);
+  cedarTrunkGeo.translate(0, 4.4, 0);
+  const cedarNearGeo = createCedarNeedleCardsGeo();
+  const cedarFarGeo = createCedarFarLodGeo();
+
+  const broadleafTrunkGeo = createBroadleafTrunkGeo();
+  const broadleafNearGeo = createBroadleafCardsGeo();
+  const broadleafFarGeo = createBroadleafFarLodGeo();
+
+  // Build 4x4 spatial LOD sector buckets
+  const lodSectors = [];
+  const halfWorld = WORLD_SIZE / 2;
+  const cellSize = WORLD_SIZE / LOD_GRID;
+
+  function buildSectorLOD(transforms, trunkGeo, nearGeo, nearMat, farGeo, farMat, palette) {
+    const buckets = new Map();
+    for (const item of transforms) {
+      const gx = Math.max(0, Math.min(LOD_GRID - 1, Math.floor((item.x + halfWorld) / cellSize)));
+      const gz = Math.max(0, Math.min(LOD_GRID - 1, Math.floor((item.z + halfWorld) / cellSize)));
+      const k = `${gx},${gz}`;
+      let arr = buckets.get(k);
+      if (!arr) {
+        arr = {
+          gx,
+          gz,
+          cx: -halfWorld + (gx + 0.5) * cellSize,
+          cz: -halfWorld + (gz + 0.5) * cellSize,
+          items: [],
+        };
+        buckets.set(k, arr);
+      }
+      arr.items.push(item);
+    }
+
+    const col = new THREE.Color();
+    for (const b of buckets.values()) {
+      const n = b.items.length;
+
+      const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+      const nearInst = new THREE.InstancedMesh(nearGeo, nearMat, n);
+      const farInst = new THREE.InstancedMesh(farGeo, farMat, n);
+
+      b.items.forEach((item, i) => {
+        trunkInst.setMatrixAt(i, item.matrix);
+        nearInst.setMatrixAt(i, item.matrix);
+        farInst.setMatrixAt(i, item.matrix);
+
+      // Only disable shadows on far LOD proxies; match distant tint slightly cooler so transitions blend smoothly
+      col.setHex(palette[Math.floor(item.colorSeed * palette.length) % palette.length]);
+      col.offsetHSL((item.colorSeed - 0.5) * 0.03, 0, (item.colorSeed - 0.5) * 0.06);
+      nearInst.setColorAt(i, col);
+      col.multiplyScalar(0.92);
+      farInst.setColorAt(i, col);
+      });
+
+      trunkInst.castShadow = true;
+      trunkInst.receiveShadow = true;
+      trunkInst.computeBoundingSphere();
+      trunkInst.frustumCulled = false;
+
+      nearInst.castShadow = true;
+      nearInst.receiveShadow = true;
+      nearInst.computeBoundingSphere();
+      nearInst.frustumCulled = false;
+
+      farInst.castShadow = false;
+      farInst.receiveShadow = true;
+      farInst.computeBoundingSphere();
+      farInst.frustumCulled = false;
+
+      // Always keep one LOD visible from frame 0
+      nearInst.visible = true;
+      farInst.visible = false;
+
+      group.add(trunkInst);
+      group.add(nearInst);
+      group.add(farInst);
+
+      lodSectors.push({
+        cx: b.cx,
+        cz: b.cz,
+        nearInst,
+        farInst,
+        isNear: true,
+      });
+    }
+  }
+
+  buildSectorLOD(
+    cedarTransforms,
+    cedarTrunkGeo,
+    cedarNearGeo,
+    cedarNearMat,
+    cedarFarGeo,
+    cedarFarMat,
+    [0x2b5031, 0x355e38, 0x24422a, 0x3c663c]
+  );
+
+  buildSectorLOD(
     mapleTransforms,
-    trunkMat,
-    [0xb83724, 0xd44b24, 0xc86428, 0x9b2a22, 0xdf742c],
-    rand
+    broadleafTrunkGeo,
+    broadleafNearGeo,
+    mapleNearMat,
+    broadleafFarGeo,
+    broadleafFarMat,
+    [0xc93d26, 0xe05528, 0xd4712a, 0xa82e24, 0xeb8230]
   );
 
-  // 3. Golden Ginkgo — luminous autumn gold canopy clusters
-  buildBroadleafSpecies(
-    group,
+  buildSectorLOD(
     ginkgoTransforms,
-    trunkMat,
-    [0xdca92f, 0xcf9324, 0xe8bc42, 0xb88622],
-    rand
+    broadleafTrunkGeo,
+    broadleafNearGeo,
+    ginkgoNearMat,
+    broadleafFarGeo,
+    broadleafFarMat,
+    [0xe4b534, 0xd69f26, 0xf2c849, 0xc49222]
   );
 
-  // 4. Mossy basalt boulders
+  // Cherry blossom (Sakura) trees with backlit subsurface scattering translucency
+  buildSectorLOD(
+    sakuraTransforms,
+    broadleafTrunkGeo,
+    broadleafNearGeo,
+    sakuraNearMat,
+    broadleafFarGeo,
+    broadleafFarMat,
+    [0xf8cad6, 0xfde2e8, 0xf2b2c4, 0xffeef2]
+  );
+
+  // Mossy basalt boulders
   if (rockTransforms.length > 0) {
     const rockGeo = new THREE.DodecahedronGeometry(1.0, 1);
     const rockPos = rockGeo.attributes.position;
@@ -225,10 +390,12 @@ export function buildVegetationAndRocks(world, textures) {
     });
     rockInst.castShadow = true;
     rockInst.receiveShadow = true;
+    rockInst.computeBoundingSphere();
+    rockInst.frustumCulled = false;
     group.add(rockInst);
   }
 
-  // 5. Roadside shrubs
+  // Roadside shrubs
   if (shrubTransforms.length > 0) {
     const shrubGeo = new THREE.DodecahedronGeometry(1.1, 0);
     shrubGeo.translate(0, 0.55, 0);
@@ -245,10 +412,179 @@ export function buildVegetationAndRocks(world, textures) {
       shrubInst.setColorAt(i, col);
     });
     shrubInst.receiveShadow = true;
+    shrubInst.computeBoundingSphere();
+    shrubInst.frustumCulled = false;
     group.add(shrubInst);
   }
 
-  // 6. Subtle drifting autumn maple leaves
+  // Instanced grass tufts strictly near the road verges & village terrace (never on paved road)
+  const grassTransforms = [];
+  const roadSamples = world.roadSamples;
+  const upVec = new THREE.Vector3(0, 1, 0);
+
+  // Sample densely along road shoulders (both sides, keeping clear of asphalt & bridge)
+  for (let i = 0; i < roadSamples.length; i++) {
+    const s = roadSamples[i];
+    if (s.isBridge) continue;
+    const tangent = new THREE.Vector3(s.tx, s.ty, s.tz).normalize();
+    const right = new THREE.Vector3().crossVectors(tangent, upVec).normalize();
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 2; k++) {
+        const out = ROAD_HALF_WIDTH + 1.85 + rand() * 11.5;
+        const along = (rand() - 0.5) * 4.5;
+        const gx = s.x + right.x * side * out + tangent.x * along;
+        const gz = s.z + right.z * side * out + tangent.z * along;
+        const rInfo = world.getRoadInfo(gx, gz);
+        if (rInfo.dist < ROAD_HALF_WIDTH + 1.45 || rInfo.isBridge) continue;
+        const gy = world.getHeightAt(gx, gz);
+        if (gy < WATER_LEVEL + 0.45) continue;
+        if (1.0 - world.getNormalAt(gx, gz).y > 0.42) continue;
+
+        const sc = 0.72 + rand() * 0.75;
+        dummy.position.set(gx, gy - 0.06, gz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.set(sc, sc * (0.85 + rand() * 0.45), sc);
+        dummy.updateMatrix();
+        grassTransforms.push(dummy.matrix.clone());
+      }
+    }
+  }
+
+  // Extra village meadow tufts around houses & plaza (strictly off the road)
+  for (let i = 0; i < 650; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = Math.sqrt(rand()) * 42;
+    const gx = VILLAGE_CENTER.x + Math.cos(a) * r;
+    const gz = VILLAGE_CENTER.y + Math.sin(a) * r;
+    const rInfo = world.getRoadInfo(gx, gz);
+    if (rInfo.dist < ROAD_HALF_WIDTH + 1.65 || rInfo.isBridge) continue;
+    const gy = world.getHeightAt(gx, gz);
+    if (gy < WATER_LEVEL + 0.45) continue;
+
+    const sc = 0.68 + rand() * 0.7;
+    dummy.position.set(gx, gy - 0.06, gz);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.8 + rand() * 0.4), sc);
+    dummy.updateMatrix();
+    grassTransforms.push(dummy.matrix.clone());
+  }
+
+  const grassUniforms = { uTime: { value: 0 } };
+  if (grassTransforms.length > 0) {
+    const grassGeo = createGrassTuftGeo();
+    const grassMat = new THREE.MeshStandardMaterial({
+      map: textures.grassCard,
+      alphaTest: 0.38,
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    grassMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = grassUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uTime;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float tipWeight = clamp(position.y / 1.05, 0.0, 1.0);
+          tipWeight = tipWeight * tipWeight;
+          vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+          float phase = instPos.x * 0.17 + instPos.z * 0.13;
+          float swayX = sin(uTime * 1.65 + phase) * 0.16 + sin(uTime * 2.8 + phase * 1.9) * 0.05;
+          float swayZ = cos(uTime * 1.35 + phase * 0.75) * 0.10;
+          transformed.x += swayX * tipWeight;
+          transformed.z += swayZ * tipWeight;`
+        );
+    };
+
+    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassTransforms.length);
+    const col = new THREE.Color();
+    // Rich varied autumn-valley hues blending naturally with the terrain moss & dry grass
+    const gPalette = [0x6f8b42, 0x829448, 0x9c964c, 0x5c7a38, 0xb09f56, 0x77893e];
+    grassTransforms.forEach((m, i) => {
+      grassInst.setMatrixAt(i, m);
+      col.setHex(gPalette[Math.floor(rand() * gPalette.length)]);
+      col.offsetHSL((rand() - 0.5) * 0.03, (rand() - 0.5) * 0.06, (rand() - 0.5) * 0.08);
+      grassInst.setColorAt(i, col);
+    });
+    grassInst.receiveShadow = true;
+    grassInst.castShadow = false;
+    grassInst.computeBoundingSphere();
+    grassInst.frustumCulled = false;
+    group.add(grassInst);
+  }
+
+  // Instanced wildflower patches with lightweight backlit subsurface scattering (kept off road/bridge)
+  const flowerTransforms = [];
+  for (let i = 0; i < roadSamples.length; i++) {
+    const s = roadSamples[i];
+    if (s.isBridge) continue;
+    if (rand() > 0.55) continue;
+    const tangent = new THREE.Vector3(s.tx, s.ty, s.tz).normalize();
+    const right = new THREE.Vector3().crossVectors(tangent, upVec).normalize();
+    const side = rand() < 0.5 ? -1 : 1;
+    const out = ROAD_HALF_WIDTH + 2.2 + rand() * 10.5;
+    const fx = s.x + right.x * side * out;
+    const fz = s.z + right.z * side * out;
+    const rInfo = world.getRoadInfo(fx, fz);
+    if (rInfo.dist < ROAD_HALF_WIDTH + 1.65 || rInfo.isBridge) continue;
+    const fy = world.getHeightAt(fx, fz);
+    if (fy < WATER_LEVEL + 0.5 || 1.0 - world.getNormalAt(fx, fz).y > 0.36) continue;
+    const sc = 0.8 + rand() * 0.68;
+    dummy.position.set(fx, fy - 0.05, fz);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.85 + rand() * 0.35), sc);
+    dummy.updateMatrix();
+    flowerTransforms.push(dummy.matrix.clone());
+  }
+  // Extra blooming wildflower clusters around the village plaza & pagoda hillside
+  for (let i = 0; i < 320; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = Math.sqrt(rand()) * 44;
+    const fx = VILLAGE_CENTER.x + Math.cos(a) * r;
+    const fz = VILLAGE_CENTER.y + Math.sin(a) * r;
+    const rInfo = world.getRoadInfo(fx, fz);
+    if (rInfo.dist < ROAD_HALF_WIDTH + 1.85 || rInfo.isBridge) continue;
+    const fy = world.getHeightAt(fx, fz);
+    if (fy < WATER_LEVEL + 0.5) continue;
+    const sc = 0.82 + rand() * 0.65;
+    dummy.position.set(fx, fy - 0.05, fz);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.85 + rand() * 0.35), sc);
+    dummy.updateMatrix();
+    flowerTransforms.push(dummy.matrix.clone());
+  }
+  if (flowerTransforms.length > 0) {
+    const flowerGeo = createGrassTuftGeo();
+    const flowerMat = new THREE.MeshStandardMaterial({
+      map: textures.flowerCard,
+      alphaTest: 0.38,
+      color: 0xffffff,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+    });
+    applySubsurfaceScattering(flowerMat, 0.56, grassUniforms.uTime);
+    const flowerInst = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerTransforms.length);
+    const fCol = new THREE.Color();
+    const fTint = [0xffffff, 0xffeef2, 0xfff6dc, 0xf7e8ff];
+    flowerTransforms.forEach((m, i) => {
+      flowerInst.setMatrixAt(i, m);
+      fCol.setHex(fTint[i % fTint.length]);
+      flowerInst.setColorAt(i, fCol);
+    });
+    flowerInst.receiveShadow = true;
+    flowerInst.castShadow = false;
+    flowerInst.computeBoundingSphere();
+    flowerInst.frustumCulled = false;
+    group.add(flowerInst);
+  }
+
+  // Subtle drifting autumn maple leaves
   const leafCount = 160;
   const leafGeo = new THREE.BufferGeometry();
   const leafPos = new Float32Array(leafCount * 3);
@@ -265,15 +601,60 @@ export function buildVegetationAndRocks(world, textures) {
     });
   }
   leafGeo.setAttribute('position', new THREE.BufferAttribute(leafPos, 3));
+  // Soft circular falling autumn leaf sprite (prevents giant orange squares near camera!)
+  const leafCanvas = document.createElement('canvas');
+  leafCanvas.width = 64;
+  leafCanvas.height = 64;
+  const lCtx = leafCanvas.getContext('2d');
+  const lGrad = lCtx.createRadialGradient(32, 32, 2, 32, 32, 28);
+  lGrad.addColorStop(0.0, 'rgba(255, 168, 92, 0.95)');
+  lGrad.addColorStop(0.45, 'rgba(232, 108, 48, 0.75)');
+  lGrad.addColorStop(1.0, 'rgba(210, 72, 36, 0.0)');
+  lCtx.fillStyle = lGrad;
+  lCtx.beginPath();
+  lCtx.arc(32, 32, 28, 0, Math.PI * 2);
+  lCtx.fill();
+  const leafTex = new THREE.CanvasTexture(leafCanvas);
+  leafTex.colorSpace = THREE.SRGBColorSpace;
+
   const leafMat = new THREE.PointsMaterial({
-    color: 0xe66530,
-    size: 0.85,
+    map: leafTex,
+    color: 0xffffff,
+    size: 0.42,
     transparent: true,
-    opacity: 0.82,
+    opacity: 0.72,
+    depthWrite: false,
+    alphaTest: 0.02,
     sizeAttenuation: true,
   });
+  leafMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      'gl_PointSize = size * ( scale / - mvPosition.z );',
+      'gl_PointSize = min( size * ( scale / - mvPosition.z ), 10.0 );'
+    );
+  };
   const leafPoints = new THREE.Points(leafGeo, leafMat);
   group.add(leafPoints);
+
+  function updateLOD(cameraPos) {
+    if (!cameraPos) return;
+    let nearCount = 0;
+    let farCount = 0;
+    for (let i = 0; i < lodSectors.length; i++) {
+      const s = lodSectors[i];
+      const dist = Math.hypot(cameraPos.x - s.cx, cameraPos.z - s.cz);
+      // Hysteresis prevents rapid LOD flicker at the boundary; one tier is ALWAYS visible
+      const showNear = s.isNear
+        ? dist < LOD_DISTANCE + LOD_HYSTERESIS
+        : dist < LOD_DISTANCE - LOD_HYSTERESIS;
+      s.isNear = showNear;
+      s.nearInst.visible = showNear;
+      s.farInst.visible = !showNear;
+      if (showNear) nearCount++;
+      else farCount++;
+    }
+    return { nearSectors: nearCount, farSectors: farCount };
+  }
 
   return {
     group,
@@ -281,9 +662,20 @@ export function buildVegetationAndRocks(world, textures) {
       cedars: cedarTransforms.length,
       maples: mapleTransforms.length,
       ginkgos: ginkgoTransforms.length,
+      sakuras: sakuraTransforms.length,
+      flowers: flowerTransforms.length,
       rocks: rockTransforms.length,
+      grassTufts: grassTransforms.length,
+      lodSectors: lodSectors.length,
     },
-    update(dt, elapsed) {
+    setSun(dir, color) {
+      sssUniforms.uSunDir.value.copy(dir);
+      sssUniforms.uSunColor.value.copy(color);
+    },
+    update(dt, elapsed, cameraPos) {
+      updateLOD(cameraPos);
+      grassUniforms.uTime.value = elapsed;
+
       const p = leafGeo.attributes.position.array;
       for (let i = 0; i < leafCount; i++) {
         const v = leafVel[i];
@@ -291,9 +683,9 @@ export function buildVegetationAndRocks(world, textures) {
         p[i * 3 + 1] += v.vy * dt;
         p[i * 3 + 2] += (v.vz + Math.cos(elapsed * 0.7 + v.phase) * 0.5) * dt;
         if (p[i * 3 + 1] < WATER_LEVEL + 1 || p[i * 3] > 140) {
-          p[i * 3] = -130 + (i * 19.3) % 240;
-          p[i * 3 + 1] = 44 + (i * 3.7) % 18;
-          p[i * 3 + 2] = -120 + (i * 23.1) % 240;
+          p[i * 3] = -130 + ((i * 19.3) % 240);
+          p[i * 3 + 1] = 44 + ((i * 3.7) % 18);
+          p[i * 3 + 2] = -120 + ((i * 23.1) % 240);
         }
       }
       leafGeo.attributes.position.needsUpdate = true;
@@ -301,41 +693,115 @@ export function buildVegetationAndRocks(world, textures) {
   };
 }
 
-function buildBroadleafSpecies(group, transforms, trunkMat, palette, rand) {
-  if (transforms.length === 0) return;
-
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 4.4, 6);
-  trunkGeo.translate(0, 2.2, 0);
-  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, transforms.length);
-  transforms.forEach((m, i) => trunkInst.setMatrixAt(i, m));
-  trunkInst.castShadow = true;
-  trunkInst.receiveShadow = true;
-  group.add(trunkInst);
-
-  const clusters = [
-    { r: 2.35, ox: 0.0, oy: 5.2, oz: 0.0, sy: 0.72 },
-    { r: 1.75, ox: 1.35, oy: 4.5, oz: 0.55, sy: 0.68 },
-    { r: 1.65, ox: -1.25, oy: 4.35, oz: -0.7, sy: 0.66 },
+// Layered spiral of alpha-cut needle bough fan cards forming a feathery Japanese Cedar (Sugi)
+function createCedarNeedleCardsGeo() {
+  const parts = [];
+  const tiers = [
+    { y: 4.1, r: 3.3, h: 4.4, count: 4, tilt: 0.92 },
+    { y: 6.4, r: 2.8, h: 4.1, count: 4, tilt: 0.85 },
+    { y: 8.6, r: 2.1, h: 3.6, count: 4, tilt: 0.76 },
+    { y: 10.6, r: 1.5, h: 3.2, count: 3, tilt: 0.62 },
   ];
 
-  const col = new THREE.Color();
-  clusters.forEach((cl, ci) => {
-    const geo = new THREE.IcosahedronGeometry(cl.r, 1);
-    geo.scale(1.12, cl.sy, 1.05);
-    geo.translate(cl.ox, cl.oy, cl.oz);
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.84,
-    });
-    const inst = new THREE.InstancedMesh(geo, mat, transforms.length);
-    transforms.forEach((m, i) => {
-      inst.setMatrixAt(i, m);
-      col.setHex(palette[(i + ci) % palette.length]);
-      col.offsetHSL((rand() - 0.5) * 0.02, 0, (rand() - 0.5) * 0.05);
-      inst.setColorAt(i, col);
-    });
-    inst.castShadow = true;
-    inst.receiveShadow = true;
-    group.add(inst);
+  tiers.forEach((t, ti) => {
+    for (let i = 0; i < t.count; i++) {
+      const card = new THREE.PlaneGeometry(t.r * 1.45, t.h);
+      // Anchor pivot at base of bough spray
+      card.translate(0, t.h * 0.48, 0);
+      card.rotateX(t.tilt);
+      const yaw = (i / t.count) * Math.PI * 2 + ti * 0.78;
+      card.rotateY(yaw);
+      card.translate(0, t.y, 0);
+      parts.push(card);
+    }
   });
+
+  // Upright spire crown cross
+  for (let i = 0; i < 2; i++) {
+    const top = new THREE.PlaneGeometry(2.1, 3.6);
+    top.translate(0, 12.6, 0);
+    top.rotateY(i * (Math.PI / 2) + 0.35);
+    parts.push(top);
+  }
+
+  return mergeGeometries(parts, false);
+}
+
+function createCedarFarLodGeo() {
+  const c1 = new THREE.ConeGeometry(2.9, 6.2, 6);
+  c1.translate(0, 5.6, 0);
+  const c2 = new THREE.ConeGeometry(2.1, 5.6, 6);
+  c2.translate(0, 9.2, 0);
+  return mergeGeometries([c1, c2], false);
+}
+
+function createBroadleafTrunkGeo() {
+  const trunk = new THREE.CylinderGeometry(0.14, 0.32, 4.4, 6);
+  trunk.translate(0, 2.2, 0);
+  const limb1 = new THREE.CylinderGeometry(0.08, 0.14, 2.5, 5);
+  limb1.translate(0, 1.25, 0);
+  limb1.rotateZ(0.55);
+  limb1.translate(0, 3.1, 0);
+  const limb2 = new THREE.CylinderGeometry(0.08, 0.14, 2.4, 5);
+  limb2.translate(0, 1.2, 0);
+  limb2.rotateZ(-0.52);
+  limb2.rotateY(1.2);
+  limb2.translate(0, 3.3, 0);
+  return mergeGeometries([trunk, limb1, limb2], false);
+}
+
+// Intersecting angled alpha-cut leaf sprig cards for feathery sunlit Maple / Ginkgo crowns
+function createBroadleafCardsGeo() {
+  const parts = [];
+  const cards = [
+    { w: 4.8, h: 4.4, rx: 0.15, ry: 0.0, rz: 0.1, oy: 5.3, ox: 0.0, oz: 0.0 },
+    { w: 4.8, h: 4.4, rx: -0.18, ry: 1.05, rz: -0.1, oy: 5.2, ox: 0.25, oz: 0.15 },
+    { w: 4.6, h: 4.2, rx: 0.22, ry: 2.1, rz: 0.12, oy: 5.1, ox: -0.2, oz: -0.2 },
+    { w: 3.9, h: 3.6, rx: 0.95, ry: 0.5, rz: 0.0, oy: 6.1, ox: 0.65, oz: 0.35 },
+    { w: 3.9, h: 3.6, rx: -0.88, ry: 2.2, rz: 0.1, oy: 5.9, ox: -0.65, oz: -0.3 },
+    { w: 3.7, h: 3.4, rx: 0.55, ry: 1.5, rz: -0.2, oy: 4.5, ox: 0.95, oz: -0.45 },
+    { w: 3.7, h: 3.4, rx: -0.5, ry: 0.3, rz: 0.2, oy: 4.45, ox: -0.9, oz: 0.5 },
+  ];
+
+  for (const c of cards) {
+    const p = new THREE.PlaneGeometry(c.w, c.h);
+    p.rotateX(c.rx);
+    p.rotateY(c.ry);
+    p.rotateZ(c.rz);
+    p.translate(c.ox, c.oy, c.oz);
+    parts.push(p);
+  }
+  return mergeGeometries(parts, false);
+}
+
+function createBroadleafFarLodGeo() {
+  const b1 = new THREE.IcosahedronGeometry(2.35, 0);
+  b1.scale(1.18, 0.72, 1.12);
+  b1.translate(0, 5.1, 0);
+  const b2 = new THREE.IcosahedronGeometry(1.65, 0);
+  b2.scale(1.1, 0.68, 1.05);
+  b2.translate(1.1, 4.5, 0.4);
+  return mergeGeometries([b1, b2], false);
+}
+
+// 3 crossed alpha-cut curved grass clump cards merged into a single lightweight instanced mesh
+function createGrassTuftGeo() {
+  const cards = [];
+  for (let i = 0; i < 3; i++) {
+    const yaw = (i / 3) * Math.PI + 0.18;
+    const h = 1.0 + (i === 1 ? 0.14 : 0.0);
+    const geo = new THREE.PlaneGeometry(1.55, h, 1, 3);
+    // Shift base cleanly to y = 0 and give a gentle organic outward arch
+    const pos = geo.attributes.position;
+    for (let v = 0; v < pos.count; v++) {
+      const vy = pos.getY(v) + h * 0.5;
+      const t = vy / h;
+      pos.setY(v, vy);
+      pos.setZ(v, t * t * 0.16);
+    }
+    geo.computeVertexNormals();
+    geo.rotateY(yaw);
+    cards.push(geo);
+  }
+  return mergeGeometries(cards, false);
 }

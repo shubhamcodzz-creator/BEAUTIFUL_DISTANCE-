@@ -3,69 +3,72 @@ import * as THREE from 'three';
 export const LIGHTING_PRESETS = {
   golden: {
     label: 'Golden Hour',
-    sunElevation: 31,
-    sunAzimuth: -118,
-    sunColor: 0xffe2ba,
-    sunIntensity: 3.65,
-    hemiSky: 0x9ec8f2,
-    hemiGround: 0x766a58,
-    hemiIntensity: 1.42,
-    fillColor: 0xa2c8ed,
-    fillIntensity: 0.58,
-    skyZenith: 0x2c64ad,
-    skyHorizon: 0xf7d6ae,
-    sunGlow: 0xffeed0,
-    fogColor: 0xe6d4be,
-    fogDensity: 0.00105,
-    exposure: 1.22,
-    cloudTint: 0xfff0dc,
-    cloudShadow: 0x9cb0c9,
-    lanternGlow: 1.0,
-    shojiGlow: 0.55,
+    sunElevation: 19,
+    sunAzimuth: -116,
+    sunColor: 0xffc682,
+    sunIntensity: 4.1,
+    hemiSky: 0x8cbef0,
+    hemiGround: 0x6b5d4c,
+    hemiIntensity: 1.45,
+    fillColor: 0x7eb0e8,
+    fillIntensity: 0.72,
+    skyZenith: 0x1b4c99,
+    skyHorizon: 0xffba78,
+    sunGlow: 0xffe6b3,
+    fogColor: 0xe3ccb2,
+    fogDensity: 0.00095,
+    exposure: 1.12,
+    envIntensity: 0.92,
+    cloudTint: 0xffe8c8,
+    cloudShadow: 0x7c92b8,
+    lanternGlow: 1.95,
+    shojiGlow: 1.25,
   },
   morning: {
     label: 'Morning Mist',
-    sunElevation: 42,
-    sunAzimuth: -58,
-    sunColor: 0xfff7e6,
+    sunElevation: 38,
+    sunAzimuth: -60,
+    sunColor: 0xfff8ea,
     sunIntensity: 3.35,
-    hemiSky: 0xbfe0fa,
-    hemiGround: 0x78846e,
-    hemiIntensity: 1.48,
-    fillColor: 0xb4d5f2,
-    fillIntensity: 0.52,
-    skyZenith: 0x4288cc,
-    skyHorizon: 0xe4eff5,
+    hemiSky: 0xaad4f8,
+    hemiGround: 0x687862,
+    hemiIntensity: 1.58,
+    fillColor: 0xa5ccf0,
+    fillIntensity: 0.65,
+    skyZenith: 0x2a72c4,
+    skyHorizon: 0xdcebf4,
     sunGlow: 0xffffff,
-    fogColor: 0xd8e5ec,
-    fogDensity: 0.00125,
-    exposure: 1.16,
-    cloudTint: 0xfafcff,
-    cloudShadow: 0xa8bfd2,
-    lanternGlow: 0.35,
-    shojiGlow: 0.2,
+    fogColor: 0xd4e4ee,
+    fogDensity: 0.00112,
+    exposure: 1.08,
+    envIntensity: 0.95,
+    cloudTint: 0xffffff,
+    cloudShadow: 0x94b2cc,
+    lanternGlow: 0.65,
+    shojiGlow: 0.35,
   },
   twilight: {
     label: 'Twilight',
-    sunElevation: 11,
+    sunElevation: 7.5,
     sunAzimuth: -140,
-    sunColor: 0xff9f73,
-    sunIntensity: 2.25,
-    hemiSky: 0x6c84bd,
-    hemiGround: 0x4b425c,
-    hemiIntensity: 1.28,
-    fillColor: 0x6e88c4,
-    fillIntensity: 0.62,
-    skyZenith: 0x1b2e5e,
-    skyHorizon: 0xdc8872,
-    sunGlow: 0xffbe8a,
-    fogColor: 0x5c5478,
-    fogDensity: 0.00125,
-    exposure: 1.24,
-    cloudTint: 0xebaa96,
-    cloudShadow: 0x3e4972,
-    lanternGlow: 3.1,
-    shojiGlow: 2.0,
+    sunColor: 0xff8252,
+    sunIntensity: 2.35,
+    hemiSky: 0x5c7bc2,
+    hemiGround: 0x423859,
+    hemiIntensity: 1.32,
+    fillColor: 0x5f7fc7,
+    fillIntensity: 0.68,
+    skyZenith: 0x101e4a,
+    skyHorizon: 0xe07662,
+    sunGlow: 0xffad73,
+    fogColor: 0x50496b,
+    fogDensity: 0.00105,
+    exposure: 1.22,
+    envIntensity: 0.62,
+    cloudTint: 0xeb9b86,
+    cloudShadow: 0x2d3760,
+    lanternGlow: 3.6,
+    shojiGlow: 2.45,
   },
 };
 
@@ -190,21 +193,23 @@ export function createSkySystem(scene, initialPresetKey = 'golden') {
   skyMesh.frustumCulled = false;
   scene.add(skyMesh);
 
-  // Authoritative single sun directional light with tight valley shadow frustum
+  // Authoritative single sun directional light with tight 100m x 100m texel-snapped shadow frustum
   const sunLight = new THREE.DirectionalLight(preset.sunColor, preset.sunIntensity);
-  sunLight.position.copy(sunDir).multiplyScalar(320);
+  sunLight.position.copy(sunDir).multiplyScalar(190);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.near = 60;
-  sunLight.shadow.camera.far = 760;
-  const sBound = 240;
+  sunLight.shadow.mapSize.set(1024, 1024);
+  sunLight.shadow.radius = 2.6;
+  sunLight.shadow.camera.near = 25;
+  sunLight.shadow.camera.far = 420;
+  const sBound = 50; // 100m x 100m tight frustum centered on active car/camera target
   sunLight.shadow.camera.left = -sBound;
   sunLight.shadow.camera.right = sBound;
   sunLight.shadow.camera.top = sBound;
   sunLight.shadow.camera.bottom = -sBound;
-  sunLight.shadow.bias = -0.00025;
-  sunLight.shadow.normalBias = 0.32;
+  sunLight.shadow.bias = -0.0004;
+  sunLight.shadow.normalBias = 0.28;
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
   // Calibrated sky/ground hemisphere fill
   const hemiLight = new THREE.HemisphereLight(preset.hemiSky, preset.hemiGround, preset.hemiIntensity);
@@ -220,6 +225,51 @@ export function createSkySystem(scene, initialPresetKey = 'golden') {
   const fog = new THREE.FogExp2(preset.fogColor, preset.fogDensity);
   scene.fog = fog;
 
+  // Bake physically coherent scene.environment IBL from the procedural sky (sun-stripped to avoid double-sun)
+  let pmrem = null;
+  let currentEnvRT = null;
+  function bakeEnvironmentIBL(renderer, p) {
+    if (!renderer) return;
+    if (!pmrem) {
+      pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+    }
+    const envScene = new THREE.Scene();
+    const envGeo = new THREE.SphereGeometry(50, 24, 16);
+    const envMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        uZenith: { value: new THREE.Color(p.skyZenith) },
+        uHorizon: { value: new THREE.Color(p.skyHorizon) },
+        uGround: { value: new THREE.Color(p.hemiGround) },
+      },
+      vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+        uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uGround;
+        varying vec3 vDir;
+        void main() {
+          float y = vDir.y;
+          vec3 col = y >= 0.0
+            ? mix(uHorizon, uZenith, pow(clamp(y, 0.0, 1.0), 0.55))
+            : mix(uHorizon, uGround, clamp(-y * 2.5, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const envDome = new THREE.Mesh(envGeo, envMat);
+    envScene.add(envDome);
+
+    const nextRT = pmrem.fromScene(envScene, 0.04);
+    if (currentEnvRT) currentEnvRT.dispose();
+    currentEnvRT = nextRT;
+    scene.environment = nextRT.texture;
+    if ('environmentIntensity' in scene) {
+      scene.environmentIntensity = p.envIntensity ?? 0.6;
+    }
+    envGeo.dispose();
+    envMat.dispose();
+  }
+
   const state = {
     presetKey: initialPresetKey,
     sunDir: sunDir.clone(),
@@ -228,6 +278,9 @@ export function createSkySystem(scene, initialPresetKey = 'golden') {
     hemiLight,
     fog,
     uniforms,
+    bakeEnvironmentIBL(renderer) {
+      bakeEnvironmentIBL(renderer, LIGHTING_PRESETS[state.presetKey]);
+    },
     applyPreset(key, renderer, onUpdate) {
       const p = LIGHTING_PRESETS[key];
       if (!p) return;
@@ -256,7 +309,10 @@ export function createSkySystem(scene, initialPresetKey = 'golden') {
 
       fog.color.setHex(p.fogColor);
       fog.density = p.fogDensity;
-      if (renderer) renderer.toneMappingExposure = p.exposure;
+      if (renderer) {
+        renderer.toneMappingExposure = p.exposure;
+        bakeEnvironmentIBL(renderer, p);
+      }
       if (onUpdate) onUpdate(p);
     },
     update(elapsed) {

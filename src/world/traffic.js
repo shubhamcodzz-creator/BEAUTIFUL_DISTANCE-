@@ -35,10 +35,31 @@ export function buildTrafficSystem(world) {
 
   const vehicles = [];
 
+  // Shared soft radial AO contact-shadow texture under every traffic vehicle
+  const aoCanvas = document.createElement('canvas');
+  aoCanvas.width = 64;
+  aoCanvas.height = 128;
+  const aoCtx = aoCanvas.getContext('2d');
+  const aoGrad = aoCtx.createRadialGradient(32, 64, 6, 32, 64, 30);
+  aoGrad.addColorStop(0.0, 'rgba(8, 10, 14, 0.56)');
+  aoGrad.addColorStop(0.65, 'rgba(8, 10, 14, 0.24)');
+  aoGrad.addColorStop(1.0, 'rgba(8, 10, 14, 0.0)');
+  aoCtx.fillStyle = aoGrad;
+  aoCtx.fillRect(0, 0, 64, 128);
+  const aoTex = new THREE.CanvasTexture(aoCanvas);
+  const aoMat = new THREE.MeshBasicMaterial({
+    map: aoTex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+
   // Curated mix of slow village vehicles distributed smoothly around the loop
   const specs = [
-    // White Kei Truck going forward (+1, keeping left)
-    { type: 'keiTruck', color: 0xf4f2ec, cargo: 'wood', t: 0.04, dir: 1, speed: 9.5 },
+    // White Kei Truck going forward (+1, keeping left) — clear of player spawn at t=0.056
+    { type: 'keiTruck', color: 0xf4f2ec, cargo: 'wood', t: 0.28, dir: 1, speed: 9.5 },
     // Pale-blue Kei Truck going opposite (-1, keeping left)
     { type: 'keiTruck', color: 0xbdd1df, cargo: 'tarp', t: 0.48, dir: -1, speed: 8.8 },
     // Cream Kei Truck with crates going forward
@@ -55,13 +76,25 @@ export function buildTrafficSystem(world) {
 
   for (const s of specs) {
     let mesh;
+    let aoW = 2.0;
+    let aoL = 4.1;
     if (s.type === 'keiTruck') {
       mesh = createKeiTruck(s.color, s.cargo, { headLightMat, tailLightMat, tireMat, glassMat });
     } else if (s.type === 'bus') {
       mesh = createVillageBus(s.color, s.accent, { headLightMat, tailLightMat, tireMat, glassMat });
+      aoW = 2.7;
+      aoL = 6.9;
     } else {
       mesh = createScooter(s.color, { headLightMat, tailLightMat, tireMat });
+      aoW = 0.95;
+      aoL = 1.95;
     }
+    // Subtle dark radial contact-shadow blob grounded directly under each vehicle
+    const ao = new THREE.Mesh(new THREE.PlaneGeometry(aoW, aoL), aoMat);
+    ao.rotation.x = -Math.PI / 2;
+    ao.position.y = 0.04;
+    mesh.add(ao);
+
     group.add(mesh);
     vehicles.push({ ...s, mesh, phase: Math.random() * Math.PI * 2 });
   }
@@ -73,7 +106,7 @@ export function buildTrafficSystem(world) {
   const forward = new THREE.Vector3();
   const lookMat = new THREE.Matrix4();
   const laneOffset = ROAD_HALF_WIDTH * 0.48; // Centered cleanly in left lane
-  const roadLift = 0.28;
+  const roadLift = 0.42;
 
   function placeVehicle(v, elapsed = 0) {
     const t = ((v.t % 1) + 1) % 1;

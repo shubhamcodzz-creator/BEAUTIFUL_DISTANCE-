@@ -1,8 +1,29 @@
 import * as THREE from 'three';
-import { WATER_LEVEL } from './terrain.js';
+import { ROAD_HALF_WIDTH, WATER_LEVEL } from './terrain.js';
 
 export function buildVillageAndLandmarks(world, textures) {
   const group = new THREE.Group();
+  const colliders = [];
+
+  // Shared soft radial AO grounding blob for buildings & pagoda
+  const aoC = document.createElement('canvas');
+  aoC.width = 64;
+  aoC.height = 64;
+  const aoCtx = aoC.getContext('2d');
+  const aoG = aoCtx.createRadialGradient(32, 32, 8, 32, 32, 31);
+  aoG.addColorStop(0.0, 'rgba(8, 10, 14, 0.45)');
+  aoG.addColorStop(0.65, 'rgba(8, 10, 14, 0.22)');
+  aoG.addColorStop(1.0, 'rgba(8, 10, 14, 0.0)');
+  aoCtx.fillStyle = aoG;
+  aoCtx.fillRect(0, 0, 64, 64);
+  const bAoMat = new THREE.MeshBasicMaterial({
+    map: new THREE.CanvasTexture(aoC),
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
 
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stoneWall.map,
@@ -61,26 +82,57 @@ export function buildVillageAndLandmarks(world, textures) {
     roughness: 0.92,
   });
 
-  // Curated village layout nestled on the southwest terrace facing the lake & road
-  const houseSpecs = [
-    { x: -64, z: 54, w: 9.2, d: 6.4, h: 4.1, floors: 1, yaw: 1.15 },
-    { x: -72, z: 68, w: 10.6, d: 6.8, h: 4.4, floors: 2, yaw: 1.05 },
-    { x: -84, z: 42, w: 8.8, d: 6.2, h: 4.0, floors: 1, yaw: 0.88 },
-    { x: -94, z: 58, w: 11.0, d: 7.0, h: 4.2, floors: 2, yaw: 1.48 },
-    { x: -98, z: 74, w: 8.4, d: 5.8, h: 3.8, floors: 1, yaw: 0.32 },
-    { x: -78, z: 82, w: 9.6, d: 6.4, h: 4.2, floors: 1, yaw: -0.25 },
-    { x: -62, z: 76, w: 8.0, d: 5.6, h: 3.7, floors: 1, yaw: 1.28 },
-    { x: -58, z: 42, w: 7.8, d: 5.4, h: 3.6, floors: 1, yaw: 0.65 },
-    { x: -102, z: 44, w: 9.0, d: 6.2, h: 4.0, floors: 1, yaw: 1.35 },
-    { x: -68, z: 36, w: 8.2, d: 5.6, h: 3.8, floors: 1, yaw: 0.92 },
+  // Align village houses directly relative to the road curve so ZERO houses overlap the asphalt.
+  // Each house sits cleanly off the shoulder (offset >= ROAD_HALF_WIDTH + d/2 + 4.4) facing the road.
+  const up = new THREE.Vector3(0, 1, 0);
+  const villageLayout = [
+    // Left (west / hillside) row facing the road
+    { t: 0.015, side: -1, extra: 3.6, w: 9.0, d: 6.0, h: 4.1, floors: 1 },
+    { t: 0.042, side: -1, extra: 3.8, w: 10.2, d: 6.4, h: 4.4, floors: 2 },
+    { t: 0.070, side: -1, extra: 4.0, w: 8.6, d: 5.8, h: 4.0, floors: 1 },
+    { t: 0.098, side: -1, extra: 4.4, w: 9.4, d: 6.0, h: 4.2, floors: 1 },
+    { t: 0.126, side: -1, extra: 4.8, w: 8.4, d: 5.6, h: 3.8, floors: 1 },
+    // Back hillside tier (second row further west)
+    { t: 0.032, side: -1, extra: 13.8, w: 8.8, d: 5.8, h: 4.0, floors: 1 },
+    { t: 0.062, side: -1, extra: 14.5, w: 9.8, d: 6.2, h: 4.2, floors: 2 },
+    { t: 0.090, side: -1, extra: 14.0, w: 8.2, d: 5.6, h: 3.9, floors: 1 },
+    // Right (east / lakeside) row tucked neatly off the shoulder
+    { t: 0.022, side: 1, extra: 4.2, w: 8.6, d: 5.8, h: 3.9, floors: 1 },
+    { t: 0.052, side: 1, extra: 4.4, w: 9.4, d: 6.0, h: 4.2, floors: 2 },
   ];
 
-  for (const spec of houseSpecs) {
-    const gy = world.getHeightAt(spec.x, spec.z);
+  for (const spec of villageLayout) {
+    const p = world.roadCurve.getPointAt(spec.t);
+    const tangent = world.roadCurve.getTangentAt(spec.t).normalize();
+    const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+    const offset = ROAD_HALF_WIDTH + spec.d / 2 + spec.extra;
+    const hx = p.x + right.x * spec.side * offset;
+    const hz = p.z + right.z * spec.side * offset;
+    const gy = world.getHeightAt(hx, hz);
+
+    // Face the house front (+Z local) toward the road centerline
+    const toRoadX = -right.x * spec.side;
+    const toRoadZ = -right.z * spec.side;
+    const yaw = Math.atan2(toRoadX, toRoadZ);
+
     const house = createJapaneseHouse(spec, { stoneMat, plasterMat, timberMat, roofMat, shojiMat, lanternMat });
-    house.position.set(spec.x, gy, spec.z);
-    house.rotation.y = spec.yaw;
+    const hAo = new THREE.Mesh(new THREE.PlaneGeometry(spec.w + 3.2, spec.d + 3.2), bAoMat);
+    hAo.rotation.x = -Math.PI / 2;
+    hAo.position.y = 0.08;
+    house.add(hAo);
+    house.position.set(hx, gy, hz);
+    house.rotation.y = yaw;
     group.add(house);
+
+    colliders.push({
+      x: hx,
+      y: gy + spec.h * 0.65,
+      z: hz,
+      yaw,
+      hx: spec.w * 0.52,
+      hy: spec.h * (spec.floors === 2 ? 1.15 : 0.78) + 1.2,
+      hz: spec.d * 0.52,
+    });
   }
 
   // Hero 3-tiered pagoda crowning the forested knoll above the village
@@ -91,6 +143,15 @@ export function buildVillageAndLandmarks(world, textures) {
   pagoda.position.set(pagodaX, pagodaY, pagodaZ);
   pagoda.rotation.y = 0.72;
   group.add(pagoda);
+  colliders.push({
+    x: pagodaX,
+    y: pagodaY + 6.0,
+    z: pagodaZ,
+    yaw: 0.72,
+    hx: 5.8,
+    hy: 7.5,
+    hz: 5.8,
+  });
 
   // Iconic floating lakeside vermilion Torii gate in the calm shallows
   const lakeTorii = createToriiGate(12.4, 10.6, { vermilionMat, timberMat, stoneLightMat });
@@ -127,13 +188,15 @@ export function buildVillageAndLandmarks(world, textures) {
     [76, -135],
   ];
   for (const [lx, lz] of lanternCoords) {
+    // Never drop a stone lantern onto the paved asphalt road
+    if (world.getRoadInfo(lx, lz).dist < ROAD_HALF_WIDTH + 2.4) continue;
     const ly = world.getHeightAt(lx, lz);
     const toro = createStoneLantern({ stoneLightMat, lanternMat });
     toro.position.set(lx, ly - 0.1, lz);
     group.add(toro);
   }
 
-  return { group, lanternMat, shojiMat };
+  return { group, lanternMat, shojiMat, colliders };
 }
 
 function createJapaneseHouse(spec, mats) {
