@@ -8,6 +8,7 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    assetsDir: 'chunks',
     target: 'es2022',
     assetsInlineLimit: 0,
     minify: 'esbuild',

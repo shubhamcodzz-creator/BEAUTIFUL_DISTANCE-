@@ -98,11 +98,12 @@ export function applyTrimBandUV(geo, bandIndex, totalBands = 6) {
 }
 
 export function createProceduralTextures() {
+  const base = `${import.meta.env.BASE_URL}assets/textures`;
   return {
-    asphaltPBR: loadPBRSet('./assets/textures/asphalt', { repeat: [1, 1], anisotropy: 6 }),
-    gravelPBR: loadPBRSet('./assets/textures/gravel', { repeat: [1, 1], anisotropy: 6 }),
-    rockPBR: loadPBRSet('./assets/textures/rock', { repeat: [1, 1], anisotropy: 6 }),
-    groundPBR: loadPBRSet('./assets/textures/ground', { repeat: [1, 1], anisotropy: 6 }),
+    asphaltPBR: loadPBRSet(`${base}/asphalt`, { repeat: [1, 1], anisotropy: 6 }),
+    gravelPBR: loadPBRSet(`${base}/gravel`, { repeat: [1, 1], anisotropy: 6 }),
+    rockPBR: loadPBRSet(`${base}/rock`, { repeat: [1, 1], anisotropy: 6 }),
+    groundPBR: loadPBRSet(`${base}/ground`, { repeat: [1, 1], anisotropy: 6 }),
     roadMarkings: createRoadMarkingsOverlay(),
     terrainDetail: createTerrainDetailTexture(),
     terrainMoss: createTerrainMossTexture(),

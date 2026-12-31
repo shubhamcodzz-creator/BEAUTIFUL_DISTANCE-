@@ -92,11 +92,98 @@ export function createDrivableCar({ scene, world, physics }) {
     headlightCones.push(cone);
   }
 
+  // Instant Frame-0 lightweight stand-in Honda N600 so the car is ALWAYS visible on Vercel
+  // even while the 9.5 MB high-detail car.glb streams over the network (swapped cleanly on load)
+  const fallbackGroup = new THREE.Group();
+  const fallbackWheelRefs = [];
+  const fallbackSteerRefs = [];
+  const fbPaint = new THREE.MeshPhysicalMaterial({
+    color: 0xd94838,
+    roughness: 0.28,
+    metalness: 0.25,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.12,
+  });
+  const fbGlass = new THREE.MeshStandardMaterial({
+    color: 0x1e2c3a,
+    roughness: 0.1,
+    metalness: 0.65,
+  });
+  const fbDark = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.85 });
+  const fbChrome = new THREE.MeshStandardMaterial({ color: 0xd6d9de, roughness: 0.2, metalness: 0.88 });
+  const fbBrake = new THREE.MeshStandardMaterial({
+    color: 0xff3b2f,
+    emissive: 0xff2114,
+    emissiveIntensity: 0.95,
+    roughness: 0.22,
+  });
+  const fbHead = new THREE.MeshStandardMaterial({
+    color: 0xfff5dc,
+    emissive: 0xffe4aa,
+    emissiveIntensity: 1.65,
+    roughness: 0.18,
+  });
+
+  const fbBody = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.56, 2.98), fbPaint);
+  fbBody.position.set(0, 0.52, 0);
+  fbBody.castShadow = true;
+  fbBody.receiveShadow = true;
+  fallbackGroup.add(fbBody);
+
+  const fbCabin = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.52, 1.72), fbPaint);
+  fbCabin.position.set(0, 1.02, -0.22);
+  fbCabin.castShadow = true;
+  fallbackGroup.add(fbCabin);
+
+  const fbGlassBox = new THREE.Mesh(new THREE.BoxGeometry(1.20, 0.36, 1.56), fbGlass);
+  fbGlassBox.position.set(0, 1.01, -0.22);
+  fallbackGroup.add(fbGlassBox);
+
+  for (const bz of [-1.52, 1.52]) {
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.1, 0.1), fbChrome);
+    bumper.position.set(0, 0.32, bz);
+    fallbackGroup.add(bumper);
+  }
+  for (const sx of [-0.46, 0.46]) {
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.05), fbBrake);
+    tl.position.set(sx, 0.56, -1.5);
+    fallbackGroup.add(tl);
+    const hl = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 12), fbHead);
+    hl.rotation.x = Math.PI / 2;
+    hl.position.set(sx, 0.56, 1.5);
+    fallbackGroup.add(hl);
+  }
+
+  const fbWheelGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.2, 14);
+  fbWheelGeo.rotateZ(Math.PI / 2);
+  const fbHubGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.21, 10);
+  fbHubGeo.rotateZ(Math.PI / 2);
+  const fbWheelCoords = [
+    [-0.64, 0.28, 0.94, true],
+    [0.64, 0.28, 0.94, true],
+    [-0.64, 0.28, -0.94, false],
+    [0.64, 0.28, -0.94, false],
+  ];
+  for (const [wx, wy, wz, isFront] of fbWheelCoords) {
+    const st = new THREE.Group();
+    st.position.set(wx, wy, wz);
+    const sp = new THREE.Group();
+    const tyre = new THREE.Mesh(fbWheelGeo, fbDark);
+    tyre.castShadow = true;
+    sp.add(tyre);
+    sp.add(new THREE.Mesh(fbHubGeo, fbChrome));
+    st.add(sp);
+    fallbackGroup.add(st);
+    fallbackWheelRefs.push(sp);
+    if (isFront) fallbackSteerRefs.push(st);
+  }
+  chassisSusp.add(fallbackGroup);
+
   // Wheel animation rigs populated on GLB load
   const frontSteerPivots = [];
   const wheelSpinMeshes = [];
-  const brakeLightMats = [];
-  const headLightMats = [];
+  const brakeLightMats = [fbBrake];
+  const headLightMats = [fbHead];
   let wheelRadius = 0.28;
   let modelLoaded = false;
 
@@ -127,10 +214,11 @@ export function createDrivableCar({ scene, world, physics }) {
     resizedCache.set(tex, true);
   }
 
-  // Load realistic Honda N600 GLB
+  // Load realistic Honda N600 GLB via Vite BASE_URL so production paths never break on Vercel
+  const carUrl = `${import.meta.env.BASE_URL}assets/models/car/car.glb`;
   const loader = new GLTFLoader();
   loader.load(
-    './assets/models/car/car.glb',
+    carUrl,
     (gltf) => {
       const car = gltf.scene;
       car.updateMatrixWorld(true);
@@ -361,6 +449,15 @@ export function createDrivableCar({ scene, world, physics }) {
       }
 
       modelLoaded = true;
+
+      // Remove temporary Frame-0 stand-in once the high-detail Honda N600 GLB is rigged & ready
+      chassisSusp.remove(fallbackGroup);
+      fallbackGroup.traverse((o) => {
+        if (o.isMesh && o.geometry) o.geometry.dispose();
+      });
+      [fbPaint, fbGlass, fbDark, fbChrome].forEach((m) => m.dispose());
+      fallbackWheelRefs.length = 0;
+      fallbackSteerRefs.length = 0;
 
       // Sculpted lightweight Honda N600 shadow caster silhouette (body + greenhouse + wheel cylinders)
       // Casts a crisp, true hatchback shadow instead of a crude single box, at near-zero GPU cost!
@@ -641,6 +738,13 @@ export function createDrivableCar({ scene, world, physics }) {
       sp.rotation.y = steerAngle;
     }
     for (const wm of wheelSpinMeshes) {
+      wm.rotation.x = wheelSpin;
+    }
+    // Also animate Frame-0 fallback wheels while GLB is downloading
+    for (const sp of fallbackSteerRefs) {
+      sp.rotation.y = steerAngle;
+    }
+    for (const wm of fallbackWheelRefs) {
       wm.rotation.x = wheelSpin;
     }
 
