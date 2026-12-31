@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BRIDGE_CENTER, ROAD_HALF_WIDTH } from './terrain.js';
+import { batchStaticGroup } from './optimize.js';
 
 // Adds authentic Japanese mountain village roadside life:
 // 1. Concrete utility poles (denchu) with transformers, streetlights & sagging catenary wires
@@ -7,9 +8,9 @@ import { BRIDGE_CENTER, ROAD_HALF_WIDTH } from './terrain.js';
 // 3. Wooden village bus stop shelter & round Japanese bus stop sign
 // 4. Orange-rimmed convex curve mirrors at hairpin corners
 // 5. Japanese stop/warning signs
-// 6. Stepped sunlit rice terraces (tanada) carved visually along a gentle valley slope
 export function buildRoadsideLifeAndTerraces(world, roadFrames, textures) {
-  const group = new THREE.Group();
+  const rawGroup = new THREE.Group();
+  const group = rawGroup;
 
   // Shared soft radial AO contact-shadow decal for bus stop, vending machines & vendor stalls
   const aoC = document.createElement('canvas');
@@ -50,7 +51,9 @@ export function buildRoadsideLifeAndTerraces(world, roadFrames, textures) {
   // 4. Local Japanese roadside vendor stalls (yatai) along the open lakeside village shoulder
   buildLocalVendorStalls(group, world, lampGlowMat, propAoMat);
 
-  return { group, lampGlowMat };
+  // Batch & quantize all ~415 roadside meshes (poles, wires, mirrors, signs, bus stop, stalls) into ~12 draw calls!
+  const batched = batchStaticGroup(rawGroup, { quantize: true, bakeLight: true, world });
+  return { group: batched.group, lampGlowMat, drawCalls: batched.drawCalls };
 }
 
 function buildUtilityPolesAndWires(group, world, roadFrames, lampGlowMat) {
@@ -74,6 +77,13 @@ function buildUtilityPolesAndWires(group, world, roadFrames, lampGlowMat) {
     const dist = ROAD_HALF_WIDTH + 1.9;
     const x = f.p.x + f.right.x * side * dist;
     const z = f.p.z + f.right.z * side * dist;
+
+    // Keep the scenic Overlook Torii vista (68, -138) free of utility poles & crossing wires
+    if (Math.hypot(x - 68, z - (-138)) < 24) {
+      poleAnchors.push(null);
+      continue;
+    }
+
     const y = world.getHeightAt(x, z);
     const yaw = Math.atan2(f.tangent.x, f.tangent.z);
 

@@ -179,9 +179,9 @@ export function createSkySystem(scene, initialPresetKey = 'golden') {
           col = mix(col, cloudCol, cloudMask * fade * 0.62);
         }
 
-        // Below horizon match fog color smoothly
+        // Below horizon match muted distant mountain/fog tone cleanly
         if (d.y < 0.0) {
-          col = mix(uHorizonColor, uCloudShadow * 0.55, clamp(-d.y * 4.0, 0.0, 1.0));
+          col = mix(uHorizonColor, uCloudShadow * 0.42, clamp(-d.y * 2.2, 0.0, 1.0));
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -296,7 +296,7 @@ export function createSkySystem(scene, initialPresetKey = 'golden') {
 
       sunLight.color.setHex(p.sunColor);
       sunLight.intensity = p.sunIntensity;
-      sunLight.position.copy(nd).multiplyScalar(320);
+      sunLight.position.copy(nd).multiplyScalar(190).add(sunLight.target.position);
 
       hemiLight.color.setHex(p.hemiSky);
       hemiLight.groundColor.setHex(p.hemiGround);

@@ -16,6 +16,8 @@ import { buildTrafficSystem } from './world/traffic.js';
 import { buildRoadsideLifeAndTerraces } from './world/roadside.js';
 import { createPhysicsWorld } from './world/physics.js';
 import { createDrivableCar } from './world/car.js';
+import { createAudioSynth } from './world/audio.js';
+import { ParticlePool } from './world/optimize.js';
 import { createHUD } from './ui/hud.js';
 
 const CAMERA_PRESETS = [
@@ -89,9 +91,10 @@ async function init() {
   controls.target.copy(CAMERA_PRESETS[1].target);
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
-  controls.maxPolarAngle = Math.PI * 0.485;
+  controls.minPolarAngle = 0.16;
+  controls.maxPolarAngle = Math.PI * 0.435; // Prevent tilting below horizon / under terrain
   controls.minDistance = 8;
-  controls.maxDistance = 420;
+  controls.maxDistance = 290; // Keep overview inside the caldera mountains
   controls.update();
 
   // Build world systems in strict architectural order
@@ -134,9 +137,12 @@ async function init() {
   const roadside = buildRoadsideLifeAndTerraces(world, road.curveFrames, textures);
   scene.add(roadside.group);
 
-  // Initialize Rapier physics & solid colliders (road, bridge, guardrails, buildings, traffic)
+  // Initialize Rapier physics, solid colliders, pooled tire dust/smoke & Web Audio synth
   const physics = await createPhysicsWorld({ world, road, village, traffic });
   const car = createDrivableCar({ scene, world, physics });
+  const audio = createAudioSynth();
+  const tireSmokePool = new ParticlePool(96, { color: 0xe3dfd6, size: 0.72, opacity: 0.36 });
+  scene.add(tireSmokePool.points);
 
   // Bake initial shadows once after all geometry is placed
   renderer.shadowMap.needsUpdate = true;
@@ -151,17 +157,25 @@ async function init() {
   composer.setSize(window.innerWidth, window.innerHeight);
 
   const renderPass = new RenderPass(scene, camera);
+  let lastSceneDrawCalls = 0;
+  let lastSceneTriangles = 0;
+  const origRenderPassRender = renderPass.render.bind(renderPass);
+  renderPass.render = (r, wb, rb, dt, mask) => {
+    origRenderPassRender(r, wb, rb, dt, mask);
+    lastSceneDrawCalls = r.info.render.calls;
+    lastSceneTriangles = r.info.render.triangles;
+  };
   composer.addPass(renderPass);
 
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.24,
-    0.42,
-    0.94
+    0.14, // subtle razor-sharp bloom (no blurry glow over sunlit road or car roof!)
+    0.26,
+    1.65  // high HDR threshold so ONLY real emissive lamps/windows/brake lights bloom
   );
   composer.addPass(bloomPass);
 
-  // Lightweight 5-tap radial edge motion blur scaled by car speed (off at rest, crisp center!)
+  // Ultra-clean 5-tap radial edge motion blur (keeps center 75% razor-sharp!)
   const motionBlurShader = {
     uniforms: {
       tDiffuse: { value: null },
@@ -185,8 +199,12 @@ async function init() {
         }
         vec2 dir = vUv - 0.5;
         float dist = length(dir);
-        float edgeMask = smoothstep(0.22, 0.72, dist);
-        vec2 stepUv = dir * uBlurAmount * edgeMask * 0.018;
+        float edgeMask = smoothstep(0.32, 0.78, dist);
+        if (edgeMask <= 0.001) {
+          gl_FragColor = texture2D(tDiffuse, vUv);
+          return;
+        }
+        vec2 stepUv = dir * uBlurAmount * edgeMask * 0.016;
         vec4 col = texture2D(tDiffuse, vUv) * 0.36;
         col += texture2D(tDiffuse, vUv - stepUv * 0.5) * 0.22;
         col += texture2D(tDiffuse, vUv + stepUv * 0.5) * 0.22;
@@ -274,6 +292,10 @@ async function init() {
     if (e.code === 'KeyC') cycleDriveCam();
     else if (e.code === 'KeyM') toggleOverviewMap();
     else if (e.code === 'KeyR') car.resetToNearestRoad();
+    else if (e.code === 'KeyU') {
+      const m = audio.toggleMute();
+      hud.setAudioMuted(m);
+    }
   });
 
   controls.addEventListener('start', () => {
@@ -293,7 +315,8 @@ async function init() {
       vegetation.setSun(sky.sunDir, sky.sunLight.color);
       water.setLightingMode(key);
       car.setLightingMode(key);
-      bloomPass.strength = key === 'twilight' ? 0.42 : key === 'morning' ? 0.16 : 0.24;
+      bloomPass.strength = key === 'twilight' ? 0.34 : key === 'morning' ? 0.12 : 0.14;
+      bloomPass.threshold = key === 'twilight' ? 1.15 : 1.65;
       renderer.shadowMap.needsUpdate = true;
     });
     hud.setActiveLighting(key);
@@ -306,6 +329,7 @@ async function init() {
     initialLighting: 'golden',
     onSelectPreset: (key) => selectPreset(key, false),
     onSelectLighting: setLighting,
+    onToggleAudio: () => audio.toggleMute(),
   });
 
   selectPreset('drive', true);
@@ -330,9 +354,12 @@ async function init() {
     },
     getStats: () => ({
       ...vegetation.stats,
+      culling: vegetation.getCullingStats(),
+      villageDrawCalls: village.drawCalls,
+      roadsideDrawCalls: roadside.drawCalls,
       car: car.getTelemetry(),
-      drawCalls: renderer.info.render.calls,
-      triangles: renderer.info.render.triangles,
+      drawCalls: lastSceneDrawCalls,
+      triangles: lastSceneTriangles,
       fps: currentFps,
       pixelRatio: renderer.getPixelRatio(),
       lighting: sky.presetKey,
@@ -372,9 +399,10 @@ async function init() {
   let perfLogged = false;
   const shadowTexelWorld = 100 / 1024; // exact world texel size for 100m tight frustum
 
-  // Pause rendering cleanly when tab is hidden or window unfocused (keeps MacBook Air cool!)
+  // Pause rendering & audio cleanly when tab is hidden or window unfocused (keeps MacBook Air cool!)
   function updatePausedState() {
     isPaused = document.hidden || !document.hasFocus();
+    audio.setPaused(isPaused);
     if (!isPaused) {
       lastTime = clock.getElapsedTime();
     }
@@ -413,29 +441,41 @@ async function init() {
         _orbitTarget.set(tel.position.x, tel.position.y + 1.3, tel.position.z);
         controls.target.lerp(_orbitTarget, Math.min(dt * 8, 1));
         controls.update();
+        const orbitFloor = Math.max(world.getHeightAt(camera.position.x, camera.position.z) + 2.2, 6.2);
+        if (camera.position.y < orbitFloor) {
+          camera.position.y = orbitFloor;
+          camera.lookAt(controls.target);
+        }
       } else {
-        // Forza-style spring-damped chase camera with gentle yaw lag so rear quarter swings into corners!
+        // Forza-style spring-damped chase camera with yaw lag, lateral corner swing & accel pull-back!
         let yawDiff = tel.yaw - chaseYaw;
         while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
         while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
         if (!chaseInitialized || mode.key === 'hood') {
           chaseYaw = tel.yaw;
         } else {
-          const lagRate = mode.key === 'close' ? 5.8 : 4.2;
+          const lagRate = mode.key === 'close' ? 5.2 : 3.8;
           chaseYaw += yawDiff * Math.min(dt * lagRate, 1);
         }
 
-        const speedRatio = Math.min(tel.kmh / 90, 1);
+        const speedRatio = Math.min(tel.kmh / 92, 1);
+        const accelPush = THREE.MathUtils.clamp((tel.accelInput || 0) * 0.55, -0.45, 0.72) * (mode.key === 'hood' ? 0 : 1);
+        const lateralSwing = -(tel.steerAngle || 0) * speedRatio * (mode.key === 'hood' ? 0 : 1.15);
+
         // Subtle high-speed road vibration
-        const vib = speedRatio * speedRatio * (mode.key === 'hood' ? 0.012 : 0.022);
+        const vib = speedRatio * speedRatio * (mode.key === 'hood' ? 0.01 : 0.018);
         const vibX = Math.sin(elapsed * 43.0) * vib;
-        const vibY = Math.cos(elapsed * 57.0) * vib * 0.7;
+        const vibY = Math.cos(elapsed * 57.0) * vib * 0.65;
 
         carFwd.set(Math.sin(chaseYaw), 0, Math.cos(chaseYaw)).normalize();
+        const rightX = carFwd.z;
+        const rightZ = -carFwd.x;
+        const backDist = mode.back + accelPush;
+
         desiredCamPos.set(
-          tel.position.x - carFwd.x * mode.back + vibX,
+          tel.position.x - carFwd.x * backDist + rightX * lateralSwing + vibX,
           tel.position.y + mode.up + vibY,
-          tel.position.z - carFwd.z * mode.back
+          tel.position.z - carFwd.z * backDist + rightZ * lateralSwing
         );
         const minCamY = world.getHeightAt(desiredCamPos.x, desiredCamPos.z) + 1.8;
         if (desiredCamPos.y < minCamY) desiredCamPos.y = minCamY;
@@ -451,22 +491,22 @@ async function init() {
           smoothLook.copy(desiredLook);
           chaseInitialized = true;
         } else {
-          const lerpRate = Math.min(dt * 9.0, 1);
+          const lerpRate = Math.min(dt * 8.5, 1);
           smoothCamPos.lerp(desiredCamPos, lerpRate);
-          smoothLook.lerp(desiredLook, Math.min(dt * 11.5, 1));
+          smoothLook.lerp(desiredLook, Math.min(dt * 12.0, 1));
         }
         camera.position.copy(smoothCamPos);
         camera.lookAt(smoothLook);
 
-        // Dynamic Forza Horizon speed FOV widening (55° at rest → ~68° near top speed)
-        const targetFov = mode.key === 'hood' ? 60 + speedRatio * 9 : 55 + speedRatio * 13;
+        // Crisp dynamic Forza Horizon speed FOV widening (52° at rest → ~66° near top speed)
+        const targetFov = mode.key === 'hood' ? 58 + speedRatio * 9 : 52 + speedRatio * 14;
         if (Math.abs(camera.fov - targetFov) > 0.05) {
-          camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(dt * 5.5, 1));
+          camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(dt * 5.0, 1));
           camera.updateProjectionMatrix();
         }
 
-        // Smooth radial edge motion blur scaled by car speed (0 when stopped!)
-        motionBlurPass.uniforms.uBlurAmount.value = Math.max(0, (tel.kmh - 24) / 66);
+        // Crisp peripheral radial edge motion blur scaled by car speed (0 below 30 km/h!)
+        motionBlurPass.uniforms.uBlurAmount.value = Math.max(0, (tel.kmh - 30) / 62);
       }
     } else {
       motionBlurPass.uniforms.uBlurAmount.value = 0.0;
@@ -479,14 +519,52 @@ async function init() {
         if (t >= 1) camTransition = null;
       }
       controls.update();
-      const groundFloor = world.getHeightAt(camera.position.x, camera.position.z) + 3.5;
-      if (camera.position.y < groundFloor) camera.position.y = groundFloor;
+      // Keep map target inside the playable caldera valley so right-drag can never leave the world
+      controls.target.x = THREE.MathUtils.clamp(controls.target.x, -170, 170);
+      controls.target.z = THREE.MathUtils.clamp(controls.target.z, -170, 170);
+      const minTargetY = world.getHeightAt(controls.target.x, controls.target.z) + 1.5;
+      if (controls.target.y < minTargetY) controls.target.y = minTargetY;
+      if (controls.target.y > 95) controls.target.y = 95;
+
+      // Keep camera strictly inside the caldera bowl & well above terrain so you never see under ground
+      const camR = Math.hypot(camera.position.x, camera.position.z);
+      if (camR > 275) {
+        const s = 275 / camR;
+        camera.position.x *= s;
+        camera.position.z *= s;
+      }
+      const groundFloor = Math.max(world.getHeightAt(camera.position.x, camera.position.z) + 7.5, 10.5);
+      if (camera.position.y < groundFloor) {
+        camera.position.y = groundFloor;
+      }
+      camera.lookAt(controls.target);
     }
 
-    // Throttle vegetation LOD sector updates for steady 60fps
-    if (camera.position.distanceToSquared(lastLodPos) > 100) {
+    // Update procedural Web Audio synth & zero-GC pooled tire drift/dust particles
+    audio.update(tel);
+    if (tel.slip > 0.24 && tel.kmh > 12) {
+      const fx = Math.sin(tel.yaw);
+      const fz = Math.cos(tel.yaw);
+      const rx = fz;
+      const rz = -fx;
+      for (const side of [-0.68, 0.68]) {
+        tireSmokePool.spawn(
+          tel.position.x - fx * 1.1 + rx * side,
+          tel.position.y + 0.14,
+          tel.position.z - fz * 1.1 + rz * side,
+          (Math.random() - 0.5) * 1.2,
+          0.45 + Math.random() * 0.4,
+          (Math.random() - 0.5) * 1.2,
+          0.55
+        );
+      }
+    }
+    tireSmokePool.update(dt);
+
+    // Frustum + terrain-ridge occlusion culling + 3-tier LOD update (every 3rd frame or camera shift)
+    if (shadowFrameCounter % 3 === 0 || camera.position.distanceToSquared(lastLodPos) > 16) {
       lastLodPos.copy(camera.position);
-      vegetation.update(dt, elapsed, camera.position);
+      vegetation.update(dt, elapsed, camera);
     } else {
       vegetation.update(dt, elapsed, null);
     }
@@ -494,7 +572,7 @@ async function init() {
     sky.update(elapsed);
     water.update(elapsed, sky);
 
-    // Tight texel-snapped 100m x 100m shadow frustum tracking the active car/camera target
+    // Tight texel-snapped 100m x 100m shadow frustum updating smoothly at 60Hz while driving!
     const focusPt = activeView === 'drive' ? tel.position : controls.target;
     _shadowSnap.set(
       Math.round(focusPt.x / shadowTexelWorld) * shadowTexelWorld,
@@ -502,8 +580,8 @@ async function init() {
       Math.round(focusPt.z / shadowTexelWorld) * shadowTexelWorld
     );
     shadowFrameCounter++;
-    const movedEnough = lastShadowCenter.distanceToSquared(_shadowSnap) > 1.5;
-    if (movedEnough || (shadowFrameCounter % 3 === 0 && tel.kmh > 1)) {
+    const movedEnough = lastShadowCenter.distanceToSquared(_shadowSnap) > 0.08;
+    if (movedEnough || (activeView === 'drive' && tel.kmh > 0.2)) {
       lastShadowCenter.copy(_shadowSnap);
       sky.sunLight.target.position.copy(_shadowSnap);
       sky.sunLight.position.copy(sky.sunDir).multiplyScalar(190).add(sky.sunLight.target.position);
@@ -511,8 +589,8 @@ async function init() {
       renderer.shadowMap.needsUpdate = true;
     }
 
-    // Only render planar reflection when camera is close enough to see the lake crisply
-    if (camera.position.distanceToSquared(_lakeCenter) < 260 * 260) {
+    // Half-rate planar lake reflection update (huge 60 FPS boost, visually identical on rippled water!)
+    if (shadowFrameCounter % 2 === 0 && camera.position.distanceToSquared(_lakeCenter) < 260 * 260) {
       water.renderReflection(renderer, scene, camera);
     }
 
@@ -523,7 +601,7 @@ async function init() {
     if (!perfLogged && tel.loaded && shadowFrameCounter > 15) {
       perfLogged = true;
       console.info(
-        `[Perf] drawCalls=${renderer.info.render.calls} triangles=${renderer.info.render.triangles} jsFrameMs=${avgFrameMs.toFixed(2)} fps=${currentFps} dpr=${renderer.getPixelRatio()}`
+        `[Perf] drawCalls=${lastSceneDrawCalls} triangles=${lastSceneTriangles} jsFrameMs=${avgFrameMs.toFixed(2)} fps=${currentFps} dpr=${renderer.getPixelRatio()}`
       );
     }
 
@@ -536,6 +614,7 @@ async function init() {
       gear: tel.gear,
       camLabel: activeCamLabel,
       fps: currentFps,
+      drawCalls: lastSceneDrawCalls,
     });
   }
 

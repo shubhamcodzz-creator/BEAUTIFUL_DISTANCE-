@@ -18,11 +18,11 @@ export function buildLakeWater(world, sky, renderer) {
   }
   geo.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
-  // Half-resolution planar reflection render target
+  // Lightweight 0.4x planar reflection render target for smooth 60 FPS
   const getReflectSize = () => {
     const w = renderer ? renderer.domElement.width : window.innerWidth;
     const h = renderer ? renderer.domElement.height : window.innerHeight;
-    return [Math.max(2, Math.floor(w * 0.5)), Math.max(2, Math.floor(h * 0.5))];
+    return [Math.max(2, Math.floor(w * 0.4)), Math.max(2, Math.floor(h * 0.4))];
   };
   const [rw, rh] = getReflectSize();
   const reflectionRT = new THREE.WebGLRenderTarget(rw, rh, {

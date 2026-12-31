@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ROAD_HALF_WIDTH } from './terrain.js';
 import { CG_CAR } from './physics.js';
+import { batchStaticGroup } from './optimize.js';
 
 // Loads public/assets/models/car/car.glb (Honda N600 classic Japanese micro-car, ~3.1m long)
 // with auto-fit scaling, exact bounding-box wheel hub pivots, MeshPhysicalMaterial clearcoat paint,
@@ -44,8 +45,9 @@ export function createDrivableCar({ scene, world, physics }) {
     })
   );
   contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.y = 0.035;
-  contactShadow.renderOrder = 3;
+  // Local y = 0.075 places decal cleanly above markingsMesh (+0.025) even with carRoot -0.02 seat offset!
+  contactShadow.position.y = 0.075;
+  contactShadow.renderOrder = 6;
   bodyPivot.add(contactShadow);
 
   // Tight individual tire contact-patch shadow material
@@ -173,9 +175,9 @@ export function createDrivableCar({ scene, world, physics }) {
       car.position.y -= fittedBox.min.y;
       car.updateMatrixWorld(true);
 
-      // 2. Optimize materials, hide internal engine/trunk bays to drastically cut draw calls,
+      // 2. Optimize materials, hide internal engine/trunk bays & ALL 4 mudguards (fendersCustom/bodyCustom),
       // upgrade paint to MeshPhysicalMaterial clearcoat, replace transmission glass
-      const hideRegex = /engineBay_a_|trunkBay_a_|engine_a_|doorJamb|screw_|label_ch1|PlatelightUS/i;
+      const hideRegex = /engineBay_a_|trunkBay_a_|engine_a_|doorJamb|screw_|label_ch1|PlatelightUS|fendersCustom_a_|bodyCustom_a_/i;
       const noShadowRegex = /interior|floor|carpet|seat|dash|pillarTrim|glass|steering|pedal|cable/i;
 
       const clearcoatPaintMat = new THREE.MeshPhysicalMaterial({
@@ -330,28 +332,58 @@ export function createDrivableCar({ scene, world, physics }) {
         wheelSpinMeshes.push(spinGroup);
       }
 
-      // Move cleanly grounded body into chassisSusp and grounded wheel pivots into bodyPivot
-      chassisSusp.add(stageBody);
+      // Batch & quantize static Honda N600 body meshes by material (~380 draw calls -> ~20!)
+      const batchedCarBody = batchStaticGroup(stageBody, { quantize: true });
+      chassisSusp.add(batchedCarBody.group);
+
+      // Batch & quantize each wheel's tyre+rim+rotor meshes in neutral local hub space (14 meshes -> ~3 per wheel!)
+      const wheelTempRoot = new THREE.Group();
       for (const wm of wheelSpinMeshes) {
         if (wm.parent) {
-          bodyPivot.add(wm.parent);
+          const steerGrp = wm.parent;
+          const hubPos = steerGrp.position.clone();
+          // Detach wm into a clean origin root so batchStaticGroup bakes strictly local hub-centered coordinates
+          wheelTempRoot.add(wm);
+          wheelTempRoot.updateMatrixWorld(true);
+          const batchedWheel = batchStaticGroup(wm, { quantize: true });
+          wm.clear();
+          wm.add(batchedWheel.group);
+          steerGrp.add(wm);
+          steerGrp.position.copy(hubPos);
+
+          bodyPivot.add(steerGrp);
           // Ground each wheel with a tight dark tire contact-patch AO decal right on the asphalt
           const tPatch = new THREE.Mesh(tireAoGeo, tireAoMat);
-          tPatch.position.set(wm.parent.position.x, 0.04, wm.parent.position.z);
-          tPatch.renderOrder = 4;
+          tPatch.position.set(hubPos.x, 0.08, hubPos.z);
+          tPatch.renderOrder = 7;
           bodyPivot.add(tPatch);
         }
       }
 
       modelLoaded = true;
 
-      // Single lightweight invisible box shadow caster replacing hundreds of high-poly car draw calls!
+      // Sculpted lightweight Honda N600 shadow caster silhouette (body + greenhouse + wheel cylinders)
+      // Casts a crisp, true hatchback shadow instead of a crude single box, at near-zero GPU cost!
       const shadowProxyMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-      const shadowProxy = new THREE.Mesh(new THREE.BoxGeometry(1.42, 1.05, 2.95), shadowProxyMat);
-      shadowProxy.position.set(0, 0.72, 0);
-      shadowProxy.castShadow = true;
-      shadowProxy.receiveShadow = false;
-      chassisSusp.add(shadowProxy);
+      const shadowRig = new THREE.Group();
+      const sBody = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.56, 2.92), shadowProxyMat);
+      sBody.position.set(0, 0.46, 0.0);
+      sBody.castShadow = true;
+      shadowRig.add(sBody);
+      const sCabin = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.52, 1.72), shadowProxyMat);
+      sCabin.position.set(0, 0.96, -0.22);
+      sCabin.castShadow = true;
+      shadowRig.add(sCabin);
+      const sWheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.22, 8);
+      sWheelGeo.rotateZ(Math.PI / 2);
+      for (const wm of wheelSpinMeshes) {
+        if (!wm.parent) continue;
+        const sw = new THREE.Mesh(sWheelGeo, shadowProxyMat);
+        sw.position.copy(wm.parent.position);
+        sw.castShadow = true;
+        bodyPivot.add(sw);
+      }
+      chassisSusp.add(shadowRig);
 
       console.info(
         `[Kurokawa Valley] Loaded Honda N600 car.glb — wheels rigged: ${wheelSpinMeshes.length}, radius: ${wheelRadius.toFixed(3)}m`
@@ -409,8 +441,13 @@ export function createDrivableCar({ scene, world, physics }) {
   let forwardSpeed = 0;
   let prevForwardSpeed = 0;
   let suspPitch = 0; // squat (nose up) on accel, dive (nose down) on brake
+  let suspPitchVel = 0;
   let suspRoll = 0;  // outward body lean through corners
+  let suspRollVel = 0;
   let suspHeave = 0; // subtle compression under load
+  let throttleSmooth = 0;
+  let brakeSmooth = 0;
+  let slipRatio = 0;
   let currentPitch = 0;
   let currentRoll = 0;
 
@@ -466,18 +503,25 @@ export function createDrivableCar({ scene, world, physics }) {
 
   const fwd = new THREE.Vector3();
   const rightVec = new THREE.Vector3();
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  const xAxis = new THREE.Vector3(1, 0, 0);
+  const zAxis = new THREE.Vector3(0, 0, 1);
   const qYaw = new THREE.Quaternion();
   const qPitch = new THREE.Quaternion();
   const qRoll = new THREE.Quaternion();
   const qFinal = new THREE.Quaternion();
 
   function update(dt) {
-    const throttle = keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0;
-    const brakeRev = keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0;
+    const throttleRaw = keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0;
+    const brakeRaw = keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0;
     const steerInput =
       (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) -
       (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
     const handbrake = keys.has('Space');
+
+    // Smooth progressive throttle/brake pedal feel (no jerky instant snaps)
+    throttleSmooth = THREE.MathUtils.lerp(throttleSmooth, throttleRaw, Math.min(dt * (throttleRaw ? 6.5 : 10.0), 1));
+    brakeSmooth = THREE.MathUtils.lerp(brakeSmooth, brakeRaw, Math.min(dt * (brakeRaw ? 9.5 : 12.0), 1));
 
     const t = body.translation();
     const v = body.linvel();
@@ -489,42 +533,43 @@ export function createDrivableCar({ scene, world, physics }) {
     const lateralSpeed = v.x * rightVec.x + v.z * rightVec.z;
     speedMs = Math.hypot(v.x, v.z);
 
-    // Progressive speed-sensitive steering with natural self-centering when released
+    // Progressive speed-sensitive steering with weighty high-speed stability & crisp self-centering
     const speedNorm = Math.min(speedMs / 25.0, 1.0);
     const hasSteerInput = Math.abs(steerInput) > 0.01;
     const steerRate = hasSteerInput
-      ? THREE.MathUtils.lerp(7.5, 4.6, speedNorm) // quick low-speed turn-in, calm high-speed control
-      : 10.5; // crisp natural self-centering
+      ? THREE.MathUtils.lerp(6.8, 3.8, speedNorm)
+      : THREE.MathUtils.lerp(9.5, 12.5, speedNorm);
     steerInputSmooth = THREE.MathUtils.lerp(steerInputSmooth, steerInput, Math.min(dt * steerRate, 1));
-    const maxSteer = THREE.MathUtils.lerp(0.48, 0.21, speedNorm);
+    const maxSteer = THREE.MathUtils.lerp(0.46, 0.19, speedNorm);
     steerAngle = steerInputSmooth * maxSteer;
 
     const groundY = sampleSupportHeight(t.x, t.z);
 
-    // Weighty Japanese compact car (~90 km/h top speed, realistic engine braking)
-    const maxFwdSpeed = 25.0; // ~90 km/h
+    // Weighty 1,250 kg Japanese compact car (~92 km/h top speed, realistic torque & engine braking)
+    const maxFwdSpeed = 25.5; // ~92 km/h
     const maxRevSpeed = 9.0;
     let driveAccel = 0;
 
-    if (throttle > 0 && forwardSpeed < maxFwdSpeed) {
-      driveAccel = 12.2 * (1.0 - 0.36 * Math.min(forwardSpeed / maxFwdSpeed, 1));
+    if (throttleSmooth > 0.01 && forwardSpeed < maxFwdSpeed) {
+      driveAccel = throttleSmooth * 11.4 * (1.0 - 0.34 * Math.min(forwardSpeed / maxFwdSpeed, 1));
     }
-    if (brakeRev > 0) {
+    if (brakeSmooth > 0.01) {
       if (forwardSpeed > 0.8) {
-        driveAccel = -22.0;
+        driveAccel -= brakeSmooth * 24.0;
       } else if (forwardSpeed > -maxRevSpeed) {
-        driveAccel = -8.5;
+        driveAccel -= brakeSmooth * 8.2;
       }
     }
     if (handbrake) {
-      driveAccel -= Math.sign(forwardSpeed) * Math.min(Math.abs(forwardSpeed) * 6.5, 14.0);
+      driveAccel -= Math.sign(forwardSpeed) * Math.min(Math.abs(forwardSpeed) * 7.2, 16.5);
     }
 
-    // Progressive tire grip: planted normal traction, gentle tail-slip when pushing hard or tapping Space
-    const hardCornerLoad = Math.abs(lateralSpeed) > 3.2 ? 0.78 : 1.0;
-    const gripFactor = handbrake ? 2.4 : 10.5 * hardCornerLoad;
+    // Progressive tire grip: heavy planted traction normally, controlled slip under load or Space handbrake
+    const hardCornerLoad = Math.abs(lateralSpeed) > 2.8 ? 0.74 : 1.0;
+    const gripFactor = handbrake ? 2.2 : 11.8 * hardCornerLoad;
+    slipRatio = Math.min(1, (Math.abs(lateralSpeed) / 7.0) + (handbrake && speedMs > 3 ? 0.65 : 0));
     const newLat = lateralSpeed * Math.exp(-gripFactor * dt);
-    const rollDrag = Math.exp((throttle || brakeRev ? -0.14 : -1.55) * dt); // engine braking off-throttle
+    const rollDrag = Math.exp((throttleRaw || brakeRaw ? -0.13 : -1.65) * dt); // realistic engine braking
     const newFwd = Math.min(maxFwdSpeed, (forwardSpeed + driveAccel * dt) * rollDrag);
 
     body.setTranslation({ x: t.x, y: groundY + chassisHalfH + hoverOffset, z: t.z }, true);
@@ -537,50 +582,56 @@ export function createDrivableCar({ scene, world, physics }) {
       true
     );
 
-    if (Math.abs(forwardSpeed) > 0.25) {
-      const speedFactor = Math.min(Math.abs(forwardSpeed) / 6.2, 1.0);
-      const driftBoost = handbrake ? 1.42 : 1.0;
+    if (Math.abs(forwardSpeed) > 0.2) {
+      const speedFactor = Math.min(Math.abs(forwardSpeed) / 6.0, 1.0);
+      const driftBoost = handbrake ? 1.46 : 1.0;
       const turnDir = Math.sign(forwardSpeed);
-      yaw += steerAngle * 2.9 * speedFactor * driftBoost * turnDir * dt;
+      yaw += steerAngle * 2.85 * speedFactor * driftBoost * turnDir * dt;
     }
 
-    // Compute longitudinal accel (squat/dive) & lateral load (body roll) for Forza-style visual body physics
+    // Real spring-damper suspension (squat, dive, outward corner roll & damped rebound!)
     const longAccel = (forwardSpeed - prevForwardSpeed) / Math.max(dt, 0.008);
     prevForwardSpeed = forwardSpeed;
-    const clampedLong = THREE.MathUtils.clamp(longAccel, -24, 16);
-    const targetSuspPitch = THREE.MathUtils.clamp(-clampedLong * 0.0032, -0.055, 0.045); // nose up on accel, down on brake
+    const clampedLong = THREE.MathUtils.clamp(longAccel, -26, 16);
+    const targetSuspPitch = THREE.MathUtils.clamp(-clampedLong * 0.0038, -0.068, 0.052);
     const targetSuspRoll = THREE.MathUtils.clamp(
-      -steerAngle * Math.min(speedMs / 18, 1.15) * 0.14 - lateralSpeed * 0.006,
-      -0.075,
-      0.075
-    ); // leans outward through corners
-    const targetHeave = brakeRev > 0 || handbrake ? -0.028 : throttle > 0 ? -0.012 : 0.0;
+      -steerAngle * Math.min(speedMs / 16, 1.25) * 0.165 - lateralSpeed * 0.008,
+      -0.088,
+      0.088
+    );
+    const targetHeave = brakeRaw > 0 || handbrake ? -0.032 : throttleRaw > 0 ? -0.014 : 0.0;
 
-    suspPitch = THREE.MathUtils.lerp(suspPitch, targetSuspPitch, Math.min(dt * 8.5, 1));
-    suspRoll = THREE.MathUtils.lerp(suspRoll, targetSuspRoll, Math.min(dt * 8.0, 1));
+    // Critically damped coil-spring integration for weighty Forza body movement
+    const stiffness = 68.0;
+    const damping = 12.0;
+    suspPitchVel += ((targetSuspPitch - suspPitch) * stiffness - suspPitchVel * damping) * dt;
+    suspPitch += suspPitchVel * dt;
+    suspRollVel += ((targetSuspRoll - suspRoll) * stiffness - suspRollVel * damping) * dt;
+    suspRoll += suspRollVel * dt;
     suspHeave = THREE.MathUtils.lerp(suspHeave, targetHeave, Math.min(dt * 10.0, 1));
 
     chassisSusp.rotation.x = suspPitch;
     chassisSusp.rotation.z = suspRoll;
     chassisSusp.position.y = suspHeave;
 
-    const aheadY = sampleSupportHeight(t.x + fwd.x * 1.4, t.z + fwd.z * 1.4);
-    const behindY = sampleSupportHeight(t.x - fwd.x * 1.4, t.z - fwd.z * 1.4);
-    const leftY = sampleSupportHeight(t.x - rightVec.x * 0.85, t.z - rightVec.z * 0.85);
-    const rightY = sampleSupportHeight(t.x + rightVec.x * 0.85, t.z + rightVec.z * 0.85);
+    // Sample exact road plane beneath the car's 4 corners so all 4 tires sit glued flat on cambers & slopes
+    const aheadY = sampleSupportHeight(t.x + fwd.x * 1.15, t.z + fwd.z * 1.15);
+    const behindY = sampleSupportHeight(t.x - fwd.x * 1.15, t.z - fwd.z * 1.15);
+    const leftY = sampleSupportHeight(t.x - rightVec.x * 0.72, t.z - rightVec.z * 0.72);
+    const rightY = sampleSupportHeight(t.x + rightVec.x * 0.72, t.z + rightVec.z * 0.72);
 
-    const targetPitch = -Math.atan2(aheadY - behindY, 2.8);
-    const targetRoll = Math.atan2(rightY - leftY, 1.7) + steerAngle * Math.min(speedMs / 36, 1) * 0.04;
-    currentPitch = THREE.MathUtils.lerp(currentPitch, targetPitch, Math.min(dt * 12, 1));
-    currentRoll = THREE.MathUtils.lerp(currentRoll, targetRoll, Math.min(dt * 12, 1));
+    const targetPitch = -Math.atan2(aheadY - behindY, 2.3);
+    const targetRoll = Math.atan2(rightY - leftY, 1.44);
+    currentPitch = THREE.MathUtils.lerp(currentPitch, targetPitch, Math.min(dt * 14, 1));
+    currentRoll = THREE.MathUtils.lerp(currentRoll, targetRoll, Math.min(dt * 14, 1));
 
     const nt = body.translation();
-    // Tiny -0.025m seat offset presses tire treads firmly onto the asphalt grain with zero air gap
-    carRoot.position.set(nt.x, groundY - 0.025, nt.z);
+    // Seat tires firmly into asphalt micro-grain (with visible AO decals at local y = 0.075/0.08)
+    carRoot.position.set(nt.x, groundY - 0.02, nt.z);
 
-    qYaw.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-    qPitch.setFromAxisAngle(new THREE.Vector3(1, 0, 0), currentPitch);
-    qRoll.setFromAxisAngle(new THREE.Vector3(0, 0, 1), currentRoll);
+    qYaw.setFromAxisAngle(upAxis, yaw);
+    qPitch.setFromAxisAngle(xAxis, currentPitch);
+    qRoll.setFromAxisAngle(zAxis, currentRoll);
     qFinal.copy(qYaw).multiply(qPitch).multiply(qRoll);
     carRoot.quaternion.copy(qFinal);
 
@@ -594,9 +645,9 @@ export function createDrivableCar({ scene, world, physics }) {
     }
 
     // Dynamic brake light glow (brighten strongly when S / Down / Space pressed)
-    const braking = brakeRev > 0 || handbrake;
+    const braking = brakeRaw > 0 || handbrake;
     for (const bm of brakeLightMats) {
-      bm.emissiveIntensity = braking ? 4.2 : 0.95;
+      bm.emissiveIntensity = braking ? 4.4 : 0.95;
     }
   }
 
@@ -626,6 +677,10 @@ export function createDrivableCar({ scene, world, physics }) {
       speedMs,
       forwardSpeed,
       yaw,
+      steerAngle,
+      throttle: throttleSmooth,
+      slip: slipRatio,
+      accelInput: throttleSmooth - brakeSmooth,
       position: carRoot.position,
       quaternion: carRoot.quaternion,
       loaded: modelLoaded,

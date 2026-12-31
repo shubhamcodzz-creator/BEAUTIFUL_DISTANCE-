@@ -71,16 +71,40 @@ function createRoadMarkingsOverlay() {
   return finalizeTexture(canvas, { srgb: true, repeat: [1, 1], anisotropy: 4 });
 }
 
+export const TRIM_BANDS = {
+  STONE: 0,
+  PLASTER: 1,
+  TIMBER: 2,
+  ROOF: 3,
+  VERMILION: 4,
+  GOLD_STONE: 5,
+};
+
+export function applyTrimBandUV(geo, bandIndex, totalBands = 6) {
+  const uv = geo.attributes.uv;
+  if (!uv) return geo;
+  const pad = 0.008;
+  const bandH = 1.0 / totalBands;
+  // Canvas top = V 1.0, bottom = V 0.0
+  const vMax = 1.0 - bandIndex * bandH - pad;
+  const vMin = 1.0 - (bandIndex + 1) * bandH + pad;
+  for (let i = 0; i < uv.count; i++) {
+    const u = ((uv.getX(i) % 1) + 1) % 1;
+    const v = ((uv.getY(i) % 1) + 1) % 1;
+    uv.setXY(i, 0.01 + u * 0.98, vMin + v * (vMax - vMin));
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
 export function createProceduralTextures() {
   return {
-    asphalt: createAsphaltTextures(),
-    asphaltPBR: loadPBRSet('./assets/textures/asphalt', { repeat: [1, 1], anisotropy: 4 }),
-    gravelPBR: loadPBRSet('./assets/textures/gravel', { repeat: [1, 1], anisotropy: 4 }),
-    rockPBR: loadPBRSet('./assets/textures/rock', { repeat: [1, 1], anisotropy: 4 }),
-    groundPBR: loadPBRSet('./assets/textures/ground', { repeat: [1, 1], anisotropy: 4 }),
+    asphaltPBR: loadPBRSet('./assets/textures/asphalt', { repeat: [1, 1], anisotropy: 6 }),
+    gravelPBR: loadPBRSet('./assets/textures/gravel', { repeat: [1, 1], anisotropy: 6 }),
+    rockPBR: loadPBRSet('./assets/textures/rock', { repeat: [1, 1], anisotropy: 6 }),
+    groundPBR: loadPBRSet('./assets/textures/ground', { repeat: [1, 1], anisotropy: 6 }),
     roadMarkings: createRoadMarkingsOverlay(),
     terrainDetail: createTerrainDetailTexture(),
-    terrainRock: createTerrainRockTexture(),
     terrainMoss: createTerrainMossTexture(),
     terrainSnow: createTerrainSnowTexture(),
     cedarFoliage: createCedarFoliageAlphaTexture(),
@@ -89,9 +113,12 @@ export function createProceduralTextures() {
     grassCard: createGrassCardAlphaTexture(),
     sakuraFoliage: createSakuraFoliageAlphaTexture(),
     flowerCard: createFlowerPatchAlphaTexture(),
+    treeImpostors: {
+      cedar: createCedarImpostorTexture(),
+      broadleaf: createBroadleafImpostorTexture(),
+    },
+    archTrimSheet: createArchitectureTrimSheet(),
     roofTile: createKawaraRoofTextures(),
-    plasterWall: createPlasterWallTexture(),
-    darkTimber: createDarkTimberTexture(),
     shoji: createShojiTexture(),
     stoneWall: createStoneWallTextures(),
     bark: createBarkTexture(),
@@ -104,99 +131,7 @@ export function createProceduralTextures() {
   };
 }
 
-function createAsphaltTextures() {
-  const w = 512;
-  const h = 512;
-  const colorCanvas = makeCanvas(w, h);
-  const bumpCanvas = makeCanvas(w, h);
-  const roughCanvas = makeCanvas(w, h);
-  const cCtx = colorCanvas.getContext('2d');
-  const bCtx = bumpCanvas.getContext('2d');
-  const rCtx = roughCanvas.getContext('2d');
-  const rand = mulberry32(101);
 
-  // Base weathered matte slate asphalt (rough, non-glossy)
-  cCtx.fillStyle = '#484c54';
-  cCtx.fillRect(0, 0, w, h);
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, w, h);
-  rCtx.fillStyle = '#eaeaea';
-  rCtx.fillRect(0, 0, w, h);
-
-  // Subtle tire wear lanes (two per lane)
-  const laneTracks = [0.22, 0.36, 0.64, 0.78];
-  for (const u of laneTracks) {
-    const gx = cCtx.createLinearGradient(u * w - 28, 0, u * w + 28, 0);
-    gx.addColorStop(0, 'rgba(22,24,28,0)');
-    gx.addColorStop(0.5, 'rgba(22,24,28,0.28)');
-    gx.addColorStop(1, 'rgba(22,24,28,0)');
-    cCtx.fillStyle = gx;
-    cCtx.fillRect(u * w - 28, 0, 56, h);
-
-    // Slightly smoother roughness in tire polish tracks
-    const rg = rCtx.createLinearGradient(u * w - 26, 0, u * w + 26, 0);
-    rg.addColorStop(0, 'rgba(130,130,130,0)');
-    rg.addColorStop(0.5, 'rgba(125,125,125,0.45)');
-    rg.addColorStop(1, 'rgba(130,130,130,0)');
-    rCtx.fillStyle = rg;
-    rCtx.fillRect(u * w - 26, 0, 52, h);
-  }
-
-  // Asphalt mineral aggregate
-  for (let i = 0; i < 18000; i++) {
-    const x = rand() * w;
-    const y = rand() * h;
-    const s = 1 + rand() * 1.8;
-    const v = 42 + Math.floor(rand() * 44);
-    cCtx.fillStyle = `rgba(${v},${v + 1},${v + 4},0.35)`;
-    cCtx.fillRect(x, y, s, s);
-    const bv = 90 + Math.floor(rand() * 85);
-    bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.45)`;
-    bCtx.fillRect(x, y, s, s);
-  }
-
-  // Shoulder gravel edge darkening
-  const leftEdge = cCtx.createLinearGradient(0, 0, 28, 0);
-  leftEdge.addColorStop(0, 'rgba(58,54,48,0.75)');
-  leftEdge.addColorStop(1, 'rgba(58,54,48,0)');
-  cCtx.fillStyle = leftEdge;
-  cCtx.fillRect(0, 0, 28, h);
-
-  const rightEdge = cCtx.createLinearGradient(w - 28, 0, w, 0);
-  rightEdge.addColorStop(0, 'rgba(58,54,48,0)');
-  rightEdge.addColorStop(1, 'rgba(58,54,48,0.75)');
-  cCtx.fillStyle = rightEdge;
-  cCtx.fillRect(w - 28, 0, 28, h);
-
-  // Crisp wide white shoulder lines for high visibility from aerial and street views
-  cCtx.fillStyle = 'rgba(250, 248, 242, 0.96)';
-  cCtx.fillRect(22, 0, 14, h);
-  cCtx.fillRect(w - 36, 0, 14, h);
-
-  // Iconic bold Japanese touge amber-yellow double center line
-  cCtx.fillStyle = 'rgba(245, 190, 56, 0.98)';
-  cCtx.fillRect(w / 2 - 14, 0, 10, h);
-  cCtx.fillRect(w / 2 + 4, 0, 10, h);
-
-  // Subtle dashed lane-guide ticks
-  cCtx.fillStyle = 'rgba(240, 240, 234, 0.25)';
-  cCtx.fillRect(w * 0.25, 0, 4, h * 0.35);
-  cCtx.fillRect(w * 0.75, h * 0.5, 4, h * 0.35);
-
-  // Slight paint distress so lines feel real
-  for (let i = 0; i < 420; i++) {
-    const x = rand() < 0.5 ? w / 2 - 14 + rand() * 28 : rand() < 0.5 ? 22 + rand() * 14 : w - 36 + rand() * 14;
-    const y = rand() * h;
-    cCtx.fillStyle = 'rgba(72,76,84,0.28)';
-    cCtx.fillRect(x, y, 2 + rand() * 3, 2 + rand() * 4);
-  }
-
-  return {
-    map: finalizeTexture(colorCanvas, { srgb: true, repeat: [1, 1] }),
-    bumpMap: finalizeTexture(bumpCanvas, { srgb: false, repeat: [1, 1] }),
-    roughnessMap: finalizeTexture(roughCanvas, { srgb: false, repeat: [1, 1] }),
-  };
-}
 
 function createTerrainDetailTexture() {
   const s = 512;
@@ -265,43 +200,9 @@ function createKawaraRoofTextures() {
   };
 }
 
-function createPlasterWallTexture() {
-  const s = 256;
-  const canvas = makeCanvas(s, s);
-  const ctx = canvas.getContext('2d');
-  const rand = mulberry32(404);
-  ctx.fillStyle = '#e7dfd0';
-  ctx.fillRect(0, 0, s, s);
-  for (let i = 0; i < 4500; i++) {
-    const x = rand() * s;
-    const y = rand() * s;
-    const v = 212 + Math.floor(rand() * 28);
-    ctx.fillStyle = `rgba(${v},${v - 8},${v - 20},0.16)`;
-    ctx.fillRect(x, y, 2 + rand() * 5, 2 + rand() * 5);
-  }
-  // Subtle lower rain weathering
-  const g = ctx.createLinearGradient(0, s * 0.6, 0, s);
-  g.addColorStop(0, 'rgba(90,78,62,0)');
-  g.addColorStop(1, 'rgba(72,62,48,0.22)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, s * 0.6, s, s * 0.4);
-  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
-}
 
-function createDarkTimberTexture() {
-  const s = 256;
-  const canvas = makeCanvas(s, s);
-  const ctx = canvas.getContext('2d');
-  const rand = mulberry32(505);
-  ctx.fillStyle = '#3b2b20';
-  ctx.fillRect(0, 0, s, s);
-  for (let x = 0; x < s; x += 2) {
-    const v = Math.floor(rand() * 18);
-    ctx.fillStyle = `rgba(${42 + v},${30 + v * 0.7},${21 + v * 0.5},0.55)`;
-    ctx.fillRect(x, 0, 2, s);
-  }
-  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
-}
+
+
 
 function createShojiTexture() {
   const s = 256;
@@ -481,59 +382,7 @@ function createBusStopSignTexture() {
 }
 
 // Tileable procedural volcanic basalt rock with horizontal strata cracks for steep cliffs
-function createTerrainRockTexture() {
-  const s = 512;
-  const canvas = makeCanvas(s, s);
-  const ctx = canvas.getContext('2d');
-  const rand = mulberry32(808);
 
-  ctx.fillStyle = '#5c5b60';
-  ctx.fillRect(0, 0, s, s);
-
-  // Layered sedimentary / volcanic horizontal strata bands
-  for (let y = 0; y < s; y += 6) {
-    const shade = 70 + Math.floor(rand() * 44);
-    const warm = Math.floor((rand() - 0.5) * 14);
-    ctx.fillStyle = `rgba(${shade + warm},${shade},${shade - warm * 0.5},0.55)`;
-    ctx.fillRect(0, y, s, 4 + rand() * 8);
-  }
-
-  // Fractured angular rock facets
-  for (let i = 0; i < 420; i++) {
-    const x = rand() * s;
-    const y = rand() * s;
-    const w = 14 + rand() * 42;
-    const h = 8 + rand() * 24;
-    const v = 54 + Math.floor(rand() * 68);
-    ctx.fillStyle = `rgba(${v},${v - 1},${v + 2},0.34)`;
-    ctx.fillRect(x, y, w, h);
-    if (x + w > s) ctx.fillRect(x - s, y, w, h);
-  }
-
-  // Dark horizontal & vertical fracture lines
-  ctx.strokeStyle = 'rgba(26, 26, 30, 0.55)';
-  for (let i = 0; i < 90; i++) {
-    const y = rand() * s;
-    ctx.lineWidth = 1 + rand() * 2.2;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    for (let x = 32; x <= s; x += 32) {
-      ctx.lineTo(x, y + (rand() - 0.5) * 10);
-    }
-    ctx.stroke();
-  }
-
-  // Mineral quartz speckles
-  for (let i = 0; i < 14000; i++) {
-    const x = rand() * s;
-    const y = rand() * s;
-    const v = 120 + Math.floor(rand() * 75);
-    ctx.fillStyle = `rgba(${v},${v - 2},${v - 5},0.16)`;
-    ctx.fillRect(x, y, 2, 2);
-  }
-
-  return finalizeTexture(canvas, { srgb: true, repeat: [1, 1] });
-}
 
 // Tileable velvety deep forest moss with clumped damp patches and warm lichen specks
 function createTerrainMossTexture() {
@@ -968,6 +817,207 @@ function createFlowerPatchAlphaTexture() {
   tex.anisotropy = 8;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Unified 1024x1024 Architectural Trim Sheet (6 horizontal bands: Stone, Plaster, Timber, Kawara Roof, Vermilion, Stone/Bronze)
+// Allows the entire Japanese village, pagoda, torii gates, pier & lanterns to share ONE texture & minimal draw calls!
+function createArchitectureTrimSheet() {
+  const w = 1024;
+  const h = 1024;
+  const bandH = h / 6;
+  const cCanvas = makeCanvas(w, h);
+  const bCanvas = makeCanvas(w, h);
+  const ctx = cCanvas.getContext('2d');
+  const bCtx = bCanvas.getContext('2d');
+  const rand = mulberry32(7777);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Band 0: Stone Masonry Foundation
+  const y0 = 0;
+  ctx.fillStyle = '#48494c';
+  ctx.fillRect(0, y0, w, bandH);
+  bCtx.fillStyle = '#383838';
+  bCtx.fillRect(0, y0, w, bandH);
+  const sRows = 4;
+  const sRh = bandH / sRows;
+  for (let r = 0; r < sRows; r++) {
+    let x = -(rand() * 32);
+    while (x < w + 40) {
+      const bw = 64 + rand() * 58;
+      const tone = 92 + Math.floor(rand() * 44);
+      const moss = rand() < 0.22 ? 12 : 0;
+      ctx.fillStyle = `rgb(${tone},${tone + moss},${tone - 4})`;
+      ctx.fillRect(x + 2, y0 + r * sRh + 2, bw - 4, sRh - 4);
+      const bv = 155 + Math.floor(rand() * 75);
+      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      bCtx.fillRect(x + 3, y0 + r * sRh + 3, bw - 6, sRh - 6);
+      x += bw;
+    }
+  }
+
+  // Band 1: Warm Japanese Shikkui Plaster Wall
+  const y1 = bandH;
+  ctx.fillStyle = '#e7dfd0';
+  ctx.fillRect(0, y1, w, bandH);
+  for (let i = 0; i < 4200; i++) {
+    const px = rand() * w;
+    const py = y1 + rand() * bandH;
+    const v = 212 + Math.floor(rand() * 26);
+    ctx.fillStyle = `rgba(${v},${v - 8},${v - 18},0.18)`;
+    ctx.fillRect(px, py, 3 + rand() * 6, 3 + rand() * 5);
+  }
+  const pg = ctx.createLinearGradient(0, y1 + bandH * 0.55, 0, y1 + bandH);
+  pg.addColorStop(0, 'rgba(80,68,54,0)');
+  pg.addColorStop(1, 'rgba(68,58,46,0.22)');
+  ctx.fillStyle = pg;
+  ctx.fillRect(0, y1 + bandH * 0.55, w, bandH * 0.45);
+
+  // Band 2: Dark Aged Cedar Timber (Yakisugi)
+  const y2 = bandH * 2;
+  ctx.fillStyle = '#3b2b20';
+  ctx.fillRect(0, y2, w, bandH);
+  for (let x = 0; x < w; x += 3) {
+    const v = Math.floor(rand() * 20);
+    ctx.fillStyle = `rgba(${44 + v},${31 + v * 0.7},${22 + v * 0.5},0.55)`;
+    ctx.fillRect(x, y2, 3, bandH);
+  }
+
+  // Band 3: Kawara Ceramic Roof Tiles
+  const y3 = bandH * 3;
+  ctx.fillStyle = '#2d323a';
+  ctx.fillRect(0, y3, w, bandH);
+  const cols = 32;
+  const rows = 5;
+  const cw = w / cols;
+  const rh = bandH / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const tx = c * cw;
+      const ty = y3 + r * rh;
+      const sh = Math.floor(rand() * 14);
+      const grad = ctx.createLinearGradient(tx, ty, tx + cw, ty);
+      grad.addColorStop(0, `rgb(${28 + sh},${32 + sh},${39 + sh})`);
+      grad.addColorStop(0.5, `rgb(${60 + sh},${66 + sh},${76 + sh})`);
+      grad.addColorStop(1, `rgb(${22 + sh},${25 + sh},${31 + sh})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(tx, ty, cw, rh - 1);
+      ctx.fillStyle = 'rgba(12,14,18,0.6)';
+      ctx.fillRect(tx, ty + rh - 3, cw, 3);
+
+      const bg = bCtx.createLinearGradient(tx, ty, tx + cw, ty);
+      bg.addColorStop(0, '#303030');
+      bg.addColorStop(0.5, '#eaeaea');
+      bg.addColorStop(1, '#303030');
+      bCtx.fillStyle = bg;
+      bCtx.fillRect(tx, ty, cw, rh - 2);
+    }
+  }
+
+  // Band 4: Vermilion Shrine Lacquer (Torii & Pagoda)
+  const y4 = bandH * 4;
+  ctx.fillStyle = '#c83726';
+  ctx.fillRect(0, y4, w, bandH);
+  for (let i = 0; i < 1600; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,140,100,0.08)' : 'rgba(90,15,10,0.12)';
+    ctx.fillRect(rand() * w, y4 + rand() * bandH, 4 + rand() * 16, 2 + rand() * 4);
+  }
+
+  // Band 5: Weathered Lantern Stone & Bronze Accent
+  const y5 = bandH * 5;
+  ctx.fillStyle = '#7d7b74';
+  ctx.fillRect(0, y5, w, bandH);
+  for (let i = 0; i < 3000; i++) {
+    const v = 98 + Math.floor(rand() * 52);
+    ctx.fillStyle = `rgba(${v},${v},${v - 5},0.28)`;
+    ctx.fillRect(rand() * w, y5 + rand() * bandH, 3 + rand() * 5, 3 + rand() * 5);
+  }
+
+  return {
+    map: finalizeTexture(cCanvas, { srgb: true, repeat: [1, 1], anisotropy: 4 }),
+    bumpMap: finalizeTexture(bCanvas, { srgb: false, repeat: [1, 1], anisotropy: 4 }),
+  };
+}
+
+// Ultra-lightweight 2-triangle Billboard Impostor sprite for distant Japanese Cedars (Sugi)
+function createCedarImpostorTexture() {
+  const s = 256;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(8881);
+  ctx.clearRect(0, 0, s, s);
+
+  // Trunk
+  ctx.fillStyle = '#473427';
+  ctx.fillRect(s * 0.47, s * 0.62, s * 0.06, s * 0.36);
+
+  // Layered feathered cedar silhouette (bright neutral so instance color tints cleanly)
+  const tiers = [
+    { y: s * 0.72, w: s * 0.42, h: s * 0.32 },
+    { y: s * 0.56, w: s * 0.36, h: s * 0.30 },
+    { y: s * 0.41, w: s * 0.28, h: s * 0.26 },
+    { y: s * 0.27, w: s * 0.19, h: s * 0.22 },
+  ];
+  for (const t of tiers) {
+    for (let i = 0; i < 34; i++) {
+      const side = (i % 2 === 0 ? 1 : -1) * (0.1 + rand() * 0.9);
+      const py = t.y - rand() * t.h;
+      const spread = (1.0 - (t.y - py) / t.h) * t.w;
+      const px = s * 0.5 + side * spread;
+      const sh = 175 + Math.floor(rand() * 75);
+      ctx.fillStyle = `rgb(${Math.floor(sh * 0.85)},${sh},${Math.floor(sh * 0.84)})`;
+      ctx.beginPath();
+      ctx.ellipse(px, py, 10 + rand() * 14, 5 + rand() * 7, side * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Ultra-lightweight 2-triangle Billboard Impostor sprite for distant Maples / Ginkgos / Sakuras
+function createBroadleafImpostorTexture() {
+  const s = 256;
+  const canvas = makeCanvas(s, s);
+  const ctx = canvas.getContext('2d');
+  const rand = mulberry32(8882);
+  ctx.clearRect(0, 0, s, s);
+
+  // Forked trunk
+  ctx.strokeStyle = '#473427';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.5, s * 0.98);
+  ctx.lineTo(s * 0.5, s * 0.52);
+  ctx.moveTo(s * 0.5, s * 0.65);
+  ctx.lineTo(s * 0.36, s * 0.48);
+  ctx.moveTo(s * 0.5, s * 0.62);
+  ctx.lineTo(s * 0.64, s * 0.46);
+  ctx.stroke();
+
+  // Soft billowing leaf crown cloud (white-neutral tinted by instance color)
+  for (let i = 0; i < 48; i++) {
+    const a = rand() * Math.PI * 2;
+    const rad = Math.sqrt(rand()) * s * 0.32;
+    const px = s * 0.5 + Math.cos(a) * rad * 1.15;
+    const py = s * 0.42 + Math.sin(a) * rad * 0.78;
+    const sh = 190 + Math.floor(rand() * 65);
+    ctx.fillStyle = `rgb(${sh},${sh},${sh})`;
+    ctx.beginPath();
+    ctx.arc(px, py, 12 + rand() * 18, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.needsUpdate = true;
   return tex;
 }

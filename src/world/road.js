@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BRIDGE_CENTER, ROAD_HALF_WIDTH, WATER_LEVEL } from './terrain.js';
+import { batchStaticGroup } from './optimize.js';
 
 export function buildRoadAndBridge(world, textures) {
   const group = new THREE.Group();
@@ -321,7 +322,6 @@ export function buildRoadAndBridge(world, textures) {
 
     lampGroup.add(g);
   }
-  group.add(lampGroup);
 
   // Build tall, continuous, overlapping invisible guardrail walls along BOTH sides of the entire loop
   // so the car slides cleanly along them and can NEVER snag, launch over, or fall off the road!
@@ -354,9 +354,13 @@ export function buildRoadAndBridge(world, textures) {
     }
   }
 
-  // Build scenic arched stone & vermilion bridge across the north cove inlet
+  // Batch & quantize streetlamps + cove bridge meshes (~97 meshes -> ~4 draw calls!)
+  const staticExtras = new THREE.Group();
+  staticExtras.add(lampGroup);
   const bridge = buildCoveBridge(curveFrames, textures, lampBulbMat, guardrailColliders);
-  group.add(bridge);
+  staticExtras.add(bridge);
+  const batchedExtras = batchStaticGroup(staticExtras, { quantize: true });
+  group.add(batchedExtras.group);
 
   return { group, lampBulbMat, curveFrames, roadGeo, guardrailColliders };
 }
@@ -366,25 +370,9 @@ function buildCoveBridge(curveFrames, textures, lampBulbMat, guardrailColliders)
   const bridgeFrames = curveFrames.filter((f) => f.isBridge);
   if (bridgeFrames.length < 4) return bridgeGroup;
 
-  // Find center frame & orientation
-  let midIdx = Math.floor(bridgeFrames.length / 2);
-  let bestDist = Infinity;
-  for (let i = 0; i < bridgeFrames.length; i++) {
-    const d = Math.hypot(bridgeFrames[i].p.x - BRIDGE_CENTER.x, bridgeFrames[i].p.z - BRIDGE_CENTER.y);
-    if (d < bestDist) {
-      bestDist = d;
-      midIdx = i;
-    }
-  }
-  const mid = bridgeFrames[midIdx];
-  const yaw = Math.atan2(mid.tangent.x, mid.tangent.z);
-
-  bridgeGroup.position.set(mid.p.x, 0, mid.p.z);
-  bridgeGroup.rotation.y = yaw;
-
-  const span = 38;
-  const width = ROAD_HALF_WIDTH * 2 + 2.4;
-  const deckY = mid.p.y - 0.1;
+  const width = ROAD_HALF_WIDTH * 2 + 2.2;
+  const halfRail = ROAD_HALF_WIDTH + 0.85;
+  const roadLift = 0.42;
 
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stoneWall.map,
@@ -393,91 +381,146 @@ function buildCoveBridge(curveFrames, textures, lampBulbMat, guardrailColliders)
     roughness: 0.88,
   });
 
+  const deckSlabMat = new THREE.MeshStandardMaterial({
+    color: 0x4a4d54,
+    roughness: 0.9,
+  });
+
   const vermilionMat = new THREE.MeshStandardMaterial({
-    color: 0xc23526,
-    roughness: 0.45,
+    color: 0xc83726,
+    roughness: 0.42,
     metalness: 0.08,
   });
 
-  // Stone abutments plunging down below waterline
-  for (const dir of [-1, 1]) {
-    const pier = new THREE.Mesh(new THREE.BoxGeometry(width + 1.4, deckY + 4, 7.5), stoneMat);
-    pier.position.set(0, (deckY - 4) / 2, dir * (span * 0.44));
+  const trimStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x86888e,
+    roughness: 0.85,
+  });
+
+  // 1. Curved, slope-matched structural concrete deck underside & curbs following EVERY bridgeFrame!
+  // Deck top sits at p.y + 0.34 — strictly BELOW the asphalt surface (p.y + 0.42) so ZERO stone/slab ever pokes through!
+  for (let i = 0; i < bridgeFrames.length - 1; i++) {
+    const fA = bridgeFrames[i];
+    const fB = bridgeFrames[i + 1];
+    const segLen = fA.p.distanceTo(fB.p);
+    if (segLen < 0.01) continue;
+
+    const midX = (fA.p.x + fB.p.x) * 0.5;
+    const midY = (fA.p.y + fB.p.y) * 0.5;
+    const midZ = (fA.p.z + fB.p.z) * 0.5;
+    const dir = new THREE.Vector3().subVectors(fB.p, fA.p).normalize();
+    const yaw = Math.atan2(dir.x, dir.z);
+    const pitch = -Math.asin(THREE.MathUtils.clamp(dir.y, -0.5, 0.5));
+
+    const segGroup = new THREE.Group();
+    segGroup.position.set(midX, midY, midZ);
+    segGroup.rotation.order = 'YXZ';
+    segGroup.rotation.y = yaw;
+    segGroup.rotation.x = pitch;
+
+    // Structural deck beam strictly underneath the asphalt ribbon
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(width, 0.7, segLen + 0.35), deckSlabMat);
+    slab.position.y = roadLift - 0.44;
+    slab.castShadow = true;
+    slab.receiveShadow = true;
+    segGroup.add(slab);
+
+    // Side concrete curbs + vermilion parapet rails tracking the exact road curve & slope
+    for (const side of [-1, 1]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.38, segLen + 0.35), trimStoneMat);
+      curb.position.set(side * halfRail, roadLift + 0.08, 0);
+      curb.receiveShadow = true;
+      segGroup.add(curb);
+
+      const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, segLen + 0.35), vermilionMat);
+      railTop.position.set(side * halfRail, roadLift + 1.12, 0);
+      railTop.castShadow = true;
+      segGroup.add(railTop);
+
+      const railMid = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, segLen + 0.35), vermilionMat);
+      railMid.position.set(side * halfRail, roadLift + 0.64, 0);
+      segGroup.add(railMid);
+    }
+
+    bridgeGroup.add(segGroup);
+  }
+
+  // 2. Baluster posts & glowing lantern finials spaced cleanly along the curved bridge edges
+  const postStep = Math.max(1, Math.floor((bridgeFrames.length - 1) / 6));
+  for (let i = 0; i < bridgeFrames.length; i += postStep) {
+    const f = bridgeFrames[i];
+    const yaw = Math.atan2(f.tangent.x, f.tangent.z);
+    const isEndOrMid = i === 0 || i + postStep >= bridgeFrames.length || Math.abs(i - bridgeFrames.length / 2) <= postStep * 0.6;
+
+    for (const side of [-1, 1]) {
+      const px = f.p.x + f.right.x * side * halfRail;
+      const pz = f.p.z + f.right.z * side * halfRail;
+      const py = f.p.y + roadLift;
+
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.32, 0.42), vermilionMat);
+      post.position.set(px, py + 0.64, pz);
+      post.rotation.y = yaw;
+      post.castShadow = true;
+      bridgeGroup.add(post);
+
+      if (isEndOrMid) {
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), lampBulbMat);
+        cap.position.set(px, py + 1.44, pz);
+        bridgeGroup.add(cap);
+      }
+    }
+  }
+
+  // 3. Grounded Stone Abutment Piers at both ends — TOP strictly BELOW asphalt (p.y - 0.15) so ZERO stone blocks the road!
+  const endIndices = [0, bridgeFrames.length - 1];
+  for (const idx of endIndices) {
+    const f = bridgeFrames[idx];
+    const yaw = Math.atan2(f.tangent.x, f.tangent.z);
+    const pierTop = f.p.y - 0.18;
+    const pierBottom = WATER_LEVEL - 5.5;
+    const pierH = Math.max(2.0, pierTop - pierBottom);
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(width + 1.2, pierH, 6.2), stoneMat);
+    pier.position.set(f.p.x, pierBottom + pierH * 0.5, f.p.z);
+    pier.rotation.y = yaw;
     pier.castShadow = true;
     pier.receiveShadow = true;
     bridgeGroup.add(pier);
   }
 
-  // Solid structural concrete/stone bridge deck slab under the asphalt road surface
-  const deckSlabMat = new THREE.MeshStandardMaterial({
-    color: 0x5c5e64,
-    roughness: 0.88,
-  });
-  const deckSlab = new THREE.Mesh(new THREE.BoxGeometry(width + 0.6, 0.55, span + 4), deckSlabMat);
-  deckSlab.position.set(0, deckY - 0.95, 0);
-  deckSlab.castShadow = true;
-  deckSlab.receiveShadow = true;
-  bridgeGroup.add(deckSlab);
+  // 4. Graceful steel-vermilion structural arch ribs spanning cleanly underneath the deck
+  const fStart = bridgeFrames[0];
+  const fEnd = bridgeFrames[bridgeFrames.length - 1];
+  const fMid = bridgeFrames[Math.floor(bridgeFrames.length / 2)];
+  const spanDist = Math.hypot(fEnd.p.x - fStart.p.x, fEnd.p.z - fStart.p.z);
+  const archYaw = Math.atan2(fEnd.p.x - fStart.p.x, fEnd.p.z - fStart.p.z);
+  const archCenterX = (fStart.p.x + fEnd.p.x) * 0.5;
+  const archCenterZ = (fStart.p.z + fEnd.p.z) * 0.5;
+  const archTopY = fMid.p.y - 0.15;
 
-  // Dramatic steel-vermilion arch rib beneath deck
   const archShape = new THREE.Shape();
-  archShape.moveTo(-span * 0.42, WATER_LEVEL + 0.6);
-  archShape.quadraticCurveTo(0, deckY + 1.2, span * 0.42, WATER_LEVEL + 0.6);
-  archShape.lineTo(span * 0.42, WATER_LEVEL - 0.8);
-  archShape.quadraticCurveTo(0, deckY - 0.8, -span * 0.42, WATER_LEVEL - 0.8);
+  const halfSpan = spanDist * 0.46;
+  archShape.moveTo(-halfSpan, WATER_LEVEL + 0.5);
+  archShape.quadraticCurveTo(0, archTopY + 1.1, halfSpan, WATER_LEVEL + 0.5);
+  archShape.lineTo(halfSpan, WATER_LEVEL - 0.9);
+  archShape.quadraticCurveTo(0, archTopY - 0.6, -halfSpan, WATER_LEVEL - 0.9);
   archShape.closePath();
 
-  const archGeo = new THREE.ExtrudeGeometry(archShape, { depth: 0.9, bevelEnabled: false });
+  const archGeo = new THREE.ExtrudeGeometry(archShape, { depth: 0.78, bevelEnabled: false });
   archGeo.rotateY(Math.PI / 2);
-  archGeo.translate(-0.45, 0, 0);
+  archGeo.translate(-0.39, 0, 0);
+
+  const archRoot = new THREE.Group();
+  archRoot.position.set(archCenterX, 0, archCenterZ);
+  archRoot.rotation.y = archYaw;
 
   for (const side of [-1, 1]) {
     const arch = new THREE.Mesh(archGeo, vermilionMat);
-    arch.position.x = side * (width * 0.46);
+    arch.position.x = side * (halfRail - 0.2);
     arch.castShadow = true;
     arch.receiveShadow = true;
-    bridgeGroup.add(arch);
-
-    // Classic Japanese bridge side parapet railing
-    const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, span + 2), vermilionMat);
-    railTop.position.set(side * (width * 0.48), deckY + 1.15, 0);
-    railTop.castShadow = true;
-    bridgeGroup.add(railTop);
-
-    const railMid = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, span + 2), vermilionMat);
-    railMid.position.set(side * (width * 0.48), deckY + 0.65, 0);
-    bridgeGroup.add(railMid);
-
-    // Solid bridge parapet collider along both sides
-    if (guardrailColliders) {
-      const localX = side * (width * 0.48);
-      const wx = mid.p.x + Math.cos(yaw) * localX;
-      const wz = mid.p.z - Math.sin(yaw) * localX;
-      guardrailColliders.push({
-        x: wx,
-        y: deckY + 0.9,
-        z: wz,
-        yaw,
-        hx: 0.45,
-        hy: 1.4,
-        hz: span * 0.52,
-      });
-    }
-
-    // Baluster posts + glowing bridge finials
-    for (let z = -span * 0.48; z <= span * 0.48 + 0.1; z += span * 0.16) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.48, 1.35, 0.48), vermilionMat);
-      post.position.set(side * (width * 0.48), deckY + 0.72, z);
-      post.castShadow = true;
-      bridgeGroup.add(post);
-
-      if (Math.abs(z) > span * 0.38 || Math.abs(z) < 2) {
-        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), lampBulbMat);
-        cap.position.set(side * (width * 0.48), deckY + 1.55, z);
-        bridgeGroup.add(cap);
-      }
-    }
+    archRoot.add(arch);
   }
+  bridgeGroup.add(archRoot);
 
   return bridgeGroup;
 }

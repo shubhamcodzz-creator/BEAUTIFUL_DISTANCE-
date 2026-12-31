@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32, fbm2D } from './math.js';
 import { BRIDGE_CENTER, ROAD_HALF_WIDTH, VILLAGE_CENTER, WATER_LEVEL, WORLD_SIZE } from './terrain.js';
+import { quantizeGeometry, VisibilityCuller } from './optimize.js';
 
-const LOD_GRID = 4; // 4x4 spatial sectors for zero-allocation camera-distance LOD switching
-const LOD_DISTANCE = 205; // Keep high-detail alpha-cut foliage cleanly through medium range
-const LOD_HYSTERESIS = 18; // Prevents rapid popping/flickering when orbiting near the threshold
+const LOD_GRID = 4; // 4x4 spatial sectors for frustum, occlusion & 3-tier LOD
+const LOD_NEAR_DIST = 145; // Tier 0 -> Tier 1 (alpha-cut cards -> mid silhouette)
+const LOD_IMPOSTOR_DIST = 235; // Tier 1 -> Tier 2 (mid silhouette -> 2-tri billboard impostor!)
+const LOD_HYSTERESIS = 16; // Prevents rapid popping/flickering when orbiting near boundaries
 
 export function buildVegetationAndRocks(world, textures) {
   const group = new THREE.Group();
@@ -111,14 +113,14 @@ export function buildVegetationAndRocks(world, textures) {
     const nearShore = h < WATER_LEVEL + 3.5;
     const slope = 1.0 - world.getNormalAt(x, z).y;
     // Skip boulders on steep cliffs so zero rocks float on slopes
-    if (slope > 0.24) continue;
-    if (!nearShore && slope < 0.14 && rand() > 0.25) continue;
+    if (slope > 0.12) continue;
+    if (!nearShore && rand() > 0.32) continue;
 
-    const sx = 1.2 + rand() * 3.0;
-    const sy = 0.7 + rand() * 1.8;
-    const sz = 1.1 + rand() * 2.8;
+    const sx = 1.1 + rand() * 2.4;
+    const sy = 0.65 + rand() * 1.4;
+    const sz = 1.0 + rand() * 2.3;
     // Sink firmly into terrain so undersides never expose a gap
-    dummy.position.set(x, h - sy * 0.52, z);
+    dummy.position.set(x, h - sy * 0.72, z);
     dummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
     dummy.scale.set(sx, sy, sz);
     dummy.updateMatrix();
@@ -234,22 +236,40 @@ export function buildVegetationAndRocks(world, textures) {
     roughness: 0.88,
   });
 
-  // Build reusable merged geometries for Near (alpha-cut foliage cards) and Far (low-poly silhouette LOD)
+  // Tier-2 ultra-lightweight alpha-cut Cross-Billboard Impostor materials for distant ridges
+  const cedarImpostorMat = new THREE.MeshStandardMaterial({
+    map: textures.treeImpostors.cedar,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.9,
+  });
+  const broadleafImpostorMat = new THREE.MeshStandardMaterial({
+    map: textures.treeImpostors.broadleaf,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.88,
+  });
+
+  // Build & quantize reusable merged geometries for Near (Tier 0), Mid (Tier 1), and Billboard Impostor (Tier 2)
   const cedarTrunkGeo = new THREE.CylinderGeometry(0.14, 0.4, 8.8, 6);
   cedarTrunkGeo.translate(0, 4.4, 0);
-  const cedarNearGeo = createCedarNeedleCardsGeo();
-  const cedarFarGeo = createCedarFarLodGeo();
+  quantizeGeometry(cedarTrunkGeo);
+  const cedarNearGeo = quantizeGeometry(createCedarNeedleCardsGeo());
+  const cedarFarGeo = quantizeGeometry(createCedarFarLodGeo());
+  const cedarImpostorGeo = quantizeGeometry(createTreeImpostorGeo(6.8, 13.8));
 
-  const broadleafTrunkGeo = createBroadleafTrunkGeo();
-  const broadleafNearGeo = createBroadleafCardsGeo();
-  const broadleafFarGeo = createBroadleafFarLodGeo();
+  const broadleafTrunkGeo = quantizeGeometry(createBroadleafTrunkGeo());
+  const broadleafNearGeo = quantizeGeometry(createBroadleafCardsGeo());
+  const broadleafFarGeo = quantizeGeometry(createBroadleafFarLodGeo());
+  const broadleafImpostorGeo = quantizeGeometry(createTreeImpostorGeo(6.4, 8.4));
 
-  // Build 4x4 spatial LOD sector buckets
+  // Build 4x4 spatial LOD sector buckets with real Frustum & Terrain-Ridge Occlusion Culling
+  const culler = new VisibilityCuller(world);
   const lodSectors = [];
   const halfWorld = WORLD_SIZE / 2;
   const cellSize = WORLD_SIZE / LOD_GRID;
 
-  function buildSectorLOD(transforms, trunkGeo, nearGeo, nearMat, farGeo, farMat, palette) {
+  function buildSectorLOD(transforms, trunkGeo, nearGeo, nearMat, farGeo, farMat, impGeo, impMat, palette) {
     const buckets = new Map();
     for (const item of transforms) {
       const gx = Math.max(0, Math.min(LOD_GRID - 1, Math.floor((item.x + halfWorld) / cellSize)));
@@ -262,10 +282,15 @@ export function buildVegetationAndRocks(world, textures) {
           gz,
           cx: -halfWorld + (gx + 0.5) * cellSize,
           cz: -halfWorld + (gz + 0.5) * cellSize,
+          minY: Infinity,
+          maxY: -Infinity,
           items: [],
         };
         buckets.set(k, arr);
       }
+      const py = item.matrix.elements[13];
+      if (py < arr.minY) arr.minY = py;
+      if (py + 16 > arr.maxY) arr.maxY = py + 16;
       arr.items.push(item);
     }
 
@@ -276,49 +301,60 @@ export function buildVegetationAndRocks(world, textures) {
       const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
       const nearInst = new THREE.InstancedMesh(nearGeo, nearMat, n);
       const farInst = new THREE.InstancedMesh(farGeo, farMat, n);
+      const impInst = new THREE.InstancedMesh(impGeo, impMat, n);
 
       b.items.forEach((item, i) => {
         trunkInst.setMatrixAt(i, item.matrix);
         nearInst.setMatrixAt(i, item.matrix);
         farInst.setMatrixAt(i, item.matrix);
+        impInst.setMatrixAt(i, item.matrix);
 
-      // Only disable shadows on far LOD proxies; match distant tint slightly cooler so transitions blend smoothly
-      col.setHex(palette[Math.floor(item.colorSeed * palette.length) % palette.length]);
-      col.offsetHSL((item.colorSeed - 0.5) * 0.03, 0, (item.colorSeed - 0.5) * 0.06);
-      nearInst.setColorAt(i, col);
-      col.multiplyScalar(0.92);
-      farInst.setColorAt(i, col);
+        col.setHex(palette[Math.floor(item.colorSeed * palette.length) % palette.length]);
+        col.offsetHSL((item.colorSeed - 0.5) * 0.03, 0, (item.colorSeed - 0.5) * 0.06);
+        nearInst.setColorAt(i, col);
+        col.multiplyScalar(0.92);
+        farInst.setColorAt(i, col);
+        impInst.setColorAt(i, col);
       });
+
+      // Enable hardware frustum culling using accurately computed instanced bounding spheres
+      for (const inst of [trunkInst, nearInst, farInst, impInst]) {
+        inst.computeBoundingSphere();
+        inst.frustumCulled = true;
+      }
 
       trunkInst.castShadow = true;
       trunkInst.receiveShadow = true;
-      trunkInst.computeBoundingSphere();
-      trunkInst.frustumCulled = false;
-
       nearInst.castShadow = true;
       nearInst.receiveShadow = true;
-      nearInst.computeBoundingSphere();
-      nearInst.frustumCulled = false;
-
       farInst.castShadow = false;
       farInst.receiveShadow = true;
-      farInst.computeBoundingSphere();
-      farInst.frustumCulled = false;
+      impInst.castShadow = false;
+      impInst.receiveShadow = false;
 
-      // Always keep one LOD visible from frame 0
       nearInst.visible = true;
       farInst.visible = false;
+      impInst.visible = false;
 
       group.add(trunkInst);
       group.add(nearInst);
       group.add(farInst);
+      group.add(impInst);
+
+      const cy = (b.minY + b.maxY) * 0.5;
+      const radius = Math.hypot(cellSize * 0.72, (b.maxY - b.minY) * 0.5) + 12;
 
       lodSectors.push({
         cx: b.cx,
+        cy,
         cz: b.cz,
+        topY: b.maxY,
+        radius,
+        trunkInst,
         nearInst,
         farInst,
-        isNear: true,
+        impInst,
+        tier: 0, // 0 = near alpha-cut, 1 = mid silhouette, 2 = billboard impostor
       });
     }
   }
@@ -330,6 +366,8 @@ export function buildVegetationAndRocks(world, textures) {
     cedarNearMat,
     cedarFarGeo,
     cedarFarMat,
+    cedarImpostorGeo,
+    cedarImpostorMat,
     [0x2b5031, 0x355e38, 0x24422a, 0x3c663c]
   );
 
@@ -340,6 +378,8 @@ export function buildVegetationAndRocks(world, textures) {
     mapleNearMat,
     broadleafFarGeo,
     broadleafFarMat,
+    broadleafImpostorGeo,
+    broadleafImpostorMat,
     [0xc93d26, 0xe05528, 0xd4712a, 0xa82e24, 0xeb8230]
   );
 
@@ -350,6 +390,8 @@ export function buildVegetationAndRocks(world, textures) {
     ginkgoNearMat,
     broadleafFarGeo,
     broadleafFarMat,
+    broadleafImpostorGeo,
+    broadleafImpostorMat,
     [0xe4b534, 0xd69f26, 0xf2c849, 0xc49222]
   );
 
@@ -361,6 +403,8 @@ export function buildVegetationAndRocks(world, textures) {
     sakuraNearMat,
     broadleafFarGeo,
     broadleafFarMat,
+    broadleafImpostorGeo,
+    broadleafImpostorMat,
     [0xf8cad6, 0xfde2e8, 0xf2b2c4, 0xffeef2]
   );
 
@@ -636,24 +680,54 @@ export function buildVegetationAndRocks(world, textures) {
   const leafPoints = new THREE.Points(leafGeo, leafMat);
   group.add(leafPoints);
 
-  function updateLOD(cameraPos) {
-    if (!cameraPos) return;
+  function updateLOD(camera) {
+    if (!camera) return;
+    const cameraPos = camera.position;
+    culler.beginFrame(camera);
+
     let nearCount = 0;
-    let farCount = 0;
+    let midCount = 0;
+    let impCount = 0;
+
     for (let i = 0; i < lodSectors.length; i++) {
       const s = lodSectors[i];
+
+      // 1. Frustum + Terrain-Ridge Horizon Occlusion Culling
+      const vis = culler.isVisible(cameraPos, s.cx, s.cy, s.cz, s.radius, s.topY);
+      if (!vis) {
+        s.trunkInst.visible = false;
+        s.nearInst.visible = false;
+        s.farInst.visible = false;
+        s.impInst.visible = false;
+        continue;
+      }
+
+      // 2. 3-Tier Distance LOD with Hysteresis (0: Alpha-Cut Foliage, 1: Mid Proxy, 2: Billboard Impostor)
       const dist = Math.hypot(cameraPos.x - s.cx, cameraPos.z - s.cz);
-      // Hysteresis prevents rapid LOD flicker at the boundary; one tier is ALWAYS visible
-      const showNear = s.isNear
-        ? dist < LOD_DISTANCE + LOD_HYSTERESIS
-        : dist < LOD_DISTANCE - LOD_HYSTERESIS;
-      s.isNear = showNear;
-      s.nearInst.visible = showNear;
-      s.farInst.visible = !showNear;
-      if (showNear) nearCount++;
-      else farCount++;
+      let nextTier = s.tier;
+      if (s.tier === 0) {
+        if (dist > LOD_IMPOSTOR_DIST + LOD_HYSTERESIS) nextTier = 2;
+        else if (dist > LOD_NEAR_DIST + LOD_HYSTERESIS) nextTier = 1;
+      } else if (s.tier === 1) {
+        if (dist < LOD_NEAR_DIST - LOD_HYSTERESIS) nextTier = 0;
+        else if (dist > LOD_IMPOSTOR_DIST + LOD_HYSTERESIS) nextTier = 2;
+      } else {
+        if (dist < LOD_NEAR_DIST - LOD_HYSTERESIS) nextTier = 0;
+        else if (dist < LOD_IMPOSTOR_DIST - LOD_HYSTERESIS) nextTier = 1;
+      }
+      s.tier = nextTier;
+
+      // Impostor sprite already includes trunk -> saves an entire draw call on distant sectors!
+      s.trunkInst.visible = nextTier !== 2;
+      s.nearInst.visible = nextTier === 0;
+      s.farInst.visible = nextTier === 1;
+      s.impInst.visible = nextTier === 2;
+
+      if (nextTier === 0) nearCount++;
+      else if (nextTier === 1) midCount++;
+      else impCount++;
     }
-    return { nearSectors: nearCount, farSectors: farCount };
+    return { nearSectors: nearCount, midSectors: midCount, impostorSectors: impCount, culling: culler.stats };
   }
 
   return {
@@ -668,12 +742,13 @@ export function buildVegetationAndRocks(world, textures) {
       grassTufts: grassTransforms.length,
       lodSectors: lodSectors.length,
     },
+    getCullingStats: () => ({ ...culler.stats }),
     setSun(dir, color) {
       sssUniforms.uSunDir.value.copy(dir);
       sssUniforms.uSunColor.value.copy(color);
     },
-    update(dt, elapsed, cameraPos) {
-      updateLOD(cameraPos);
+    update(dt, elapsed, camera) {
+      if (camera) updateLOD(camera);
       grassUniforms.uTime.value = elapsed;
 
       const p = leafGeo.attributes.position.array;
@@ -804,4 +879,14 @@ function createGrassTuftGeo() {
     cards.push(geo);
   }
   return mergeGeometries(cards, false);
+}
+
+// Ultra-lightweight 2-card crossed Billboard Impostor geometry (4 tris total per distant tree!)
+function createTreeImpostorGeo(width, height) {
+  const p1 = new THREE.PlaneGeometry(width, height);
+  p1.translate(0, height * 0.48, 0);
+  const p2 = new THREE.PlaneGeometry(width, height);
+  p2.translate(0, height * 0.48, 0);
+  p2.rotateY(Math.PI / 2);
+  return mergeGeometries([p1, p2], false);
 }

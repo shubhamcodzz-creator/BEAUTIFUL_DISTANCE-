@@ -235,7 +235,7 @@ export function createWorldHeightSystem() {
 }
 
 export function buildTerrainMesh(world, textures) {
-  const segments = 310;
+  const segments = 240;
   const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
   geo.rotateX(-Math.PI / 2);
 
@@ -447,87 +447,143 @@ export function buildTerrainMesh(world, textures) {
   return mesh;
 }
 
-// Distant panoramic outer mountain ring + iconic Mt. Fuji volcanic peak
+// Distant panoramic outer mountain ranges + iconic Mt. Fuji volcanic peak + solid base floor
 export function buildDistantMountains() {
   const group = new THREE.Group();
 
-  // Outer silhouette mountain range with jagged alpine ridges
-  const ringSegs = 180;
-  const ringGeo = new THREE.RingGeometry(330, 1080, ringSegs, 22);
-  ringGeo.rotateX(-Math.PI / 2);
-  const pos = ringGeo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const c = new THREE.Color();
+  // Solid deep ground apron below the entire horizon so zero sky void can ever appear under the map
+  const apronGeo = new THREE.CircleGeometry(2100, 64);
+  apronGeo.rotateX(-Math.PI / 2);
+  const apronMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4147,
+    roughness: 1.0,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  const apronMesh = new THREE.Mesh(apronGeo, apronMat);
+  apronMesh.position.y = -6.5;
+  group.add(apronMesh);
 
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const d = Math.hypot(x, z);
-    const radial = smoothstep(330, 740, d) * (1.0 - smoothstep(840, 1080, d));
-    const wx = x + (fbm2D(x * 0.002, z * 0.002, 2) - 0.5) * 90;
-    const wz = z + (fbm2D(x * 0.002 + 4.1, z * 0.002, 2) - 0.5) * 90;
-    const ridge = Math.pow(ridged2D(wx * 0.0032 + 1.4, wz * 0.0032 - 2.1, 5), 1.45);
-    const gully = ridged2D(wx * 0.0075 - 1.7, wz * 0.0075 + 2.9, 3);
-    const base = fbm2D(x * 0.0018, z * 0.0018, 3);
-    let y = 18 + radial * (92 + ridge * 245 + gully * 48 + base * 52);
+  function buildMountainRing({ innerR, outerR, segs, rings, heightScale, baseDip, snowStart, snowFull, seedOffset }) {
+    const ringGeo = new THREE.RingGeometry(innerR, outerR, segs, rings);
+    ringGeo.rotateX(-Math.PI / 2);
+    const pos = ringGeo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
 
-    // Keep northwest corridor slightly lower to frame the Fuji cone heroically
-    const angle = Math.atan2(x, z);
-    const nwDiff = Math.abs(Math.atan2(Math.sin(angle - (-2.38)), Math.cos(angle - (-2.38))));
-    if (nwDiff < 0.55) {
-      y *= lerp(0.45, 1.0, smoothstep(0.08, 0.55, nwDiff));
+    const colLow = new THREE.Color(0x3a4738);
+    const colRock = new THREE.Color(0x4b515c);
+    const colSnow = new THREE.Color(0xdfe6f0);
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const d = Math.hypot(x, z);
+      const tNorm = clamp((d - innerR) / (outerR - innerR), 0, 1);
+
+      // Smoothly dip inner and outer edges down below ground so zero floating seams exist!
+      const riseIn = smoothstep(0.0, 0.22, tNorm);
+      const fallOut = 1.0 - smoothstep(0.76, 1.0, tNorm);
+      const radial = riseIn * fallOut;
+
+      const wx = x + (fbm2D(x * 0.0018 + seedOffset, z * 0.0018, 3) - 0.5) * 110;
+      const wz = z + (fbm2D(x * 0.0018 + 4.1, z * 0.0018 + seedOffset, 3) - 0.5) * 110;
+      const ridge = Math.pow(ridged2D(wx * 0.0029 + 1.4, wz * 0.0029 - 2.1, 5), 1.42);
+      const gully = ridged2D(wx * 0.007 - 1.7, wz * 0.007 + 2.9, 3);
+      const macro = fbm2D(x * 0.0016 + seedOffset, z * 0.0016, 3);
+
+      let y = -baseDip + radial * (heightScale * (0.34 + ridge * 0.92 + gully * 0.22 + macro * 0.25));
+
+      // Keep northwest corridor slightly lower to frame the Fuji cone heroically
+      const angle = Math.atan2(x, z);
+      const nwDiff = Math.abs(Math.atan2(Math.sin(angle - (-2.38)), Math.cos(angle - (-2.38))));
+      if (nwDiff < 0.58) {
+        y = lerp(y, -baseDip + radial * heightScale * 0.36, 1.0 - smoothstep(0.08, 0.58, nwDiff));
+      }
+
+      pos.setY(i, y);
+
+      // Blend forest floor → alpine rock → snow-capped peaks
+      c.copy(colLow).lerp(colRock, smoothstep(26, 98, y));
+      const snowJitter = (fbm2D(x * 0.009 + 1.2, z * 0.009 - 0.8, 3) - 0.5) * 28;
+      c.lerp(colSnow, smoothstep(snowStart + snowJitter, snowFull + snowJitter, y));
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
     }
 
-    pos.setY(i, y);
-    c.setRGB(0.24, 0.28, 0.34).lerp(new THREE.Color(0x6f7c8f), smoothstep(90, 240, y));
-    colors[i * 3] = c.r;
-    colors[i * 3 + 1] = c.g;
-    colors[i * 3 + 2] = c.b;
+    ringGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    ringGeo.computeVertexNormals();
+    const ringMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    return new THREE.Mesh(ringGeo, ringMat);
   }
 
-  ringGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  ringGeo.computeVertexNormals();
-  const ringMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.96,
-    metalness: 0.0,
-  });
-  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-  group.add(ringMesh);
+  // Layer 1: Near-outer alpine ridge overlapping cleanly under the playable valley edges
+  group.add(
+    buildMountainRing({
+      innerR: 270,
+      outerR: 920,
+      segs: 180,
+      rings: 26,
+      heightScale: 240,
+      baseDip: 14,
+      snowStart: 125,
+      snowFull: 205,
+      seedOffset: 0.0,
+    })
+  );
 
-  // Iconic distant snow-capped volcanic peak (inspired by Mt. Fuji)
+  // Layer 2: Distant soaring horizon mountain range so the background always feels deep & epic
+  group.add(
+    buildMountainRing({
+      innerR: 720,
+      outerR: 1580,
+      segs: 140,
+      rings: 20,
+      heightScale: 375,
+      baseDip: 18,
+      snowStart: 165,
+      snowFull: 275,
+      seedOffset: 17.3,
+    })
+  );
+
+  // Iconic distant snow-capped volcanic peak (grounded deeply into the terrain skirt, closed base)
   const fujiGroup = new THREE.Group();
-  const fujiGeo = new THREE.ConeGeometry(440, 345, 72, 24, true);
+  const fujiGeo = new THREE.ConeGeometry(490, 410, 72, 26, false);
   const fPos = fujiGeo.attributes.position;
   const fCol = new Float32Array(fPos.count * 3);
   const rockCol = new THREE.Color(0x3a4254);
   const snowCol = new THREE.Color(0xeef1f7);
+  const c = new THREE.Color();
 
   for (let i = 0; i < fPos.count; i++) {
     let x = fPos.getX(i);
     let y = fPos.getY(i);
     let z = fPos.getZ(i);
 
-    // Classic concave stratovolcano profile
-    const hNorm = clamp((y + 172.5) / 345, 0, 1);
+    const hNorm = clamp((y + 205) / 410, 0, 1);
     const flare = Math.pow(1.0 - hNorm, 0.72) / Math.max(0.08, 1.0 - hNorm);
-    const scale = lerp(1.0, Math.min(flare, 1.45), 0.42);
-    const radialNoise = 0.94 + ridged2D(x * 0.012, z * 0.012, 3) * 0.14;
+    const scale = lerp(1.0, Math.min(flare, 1.48), 0.44);
+    const radialNoise = 0.93 + ridged2D(x * 0.011, z * 0.011, 3) * 0.14;
     if (hNorm > 0.94) {
-      // Truncated volcanic crater rim
-      y = 172.5 * 0.94 - (hNorm - 0.94) * 32;
+      y = 205 * 0.94 - (hNorm - 0.94) * 38;
       x *= 1.65;
       z *= 1.65;
-    } else {
+    } else if (hNorm > 0.02) {
       x *= scale * radialNoise;
       z *= scale * radialNoise;
     }
 
     fPos.setXYZ(i, x, y, z);
 
-    // Jagged snow line curving down gullies
-    const snowJitter = (fbm2D(x * 0.018 + 2.0, z * 0.018 - 1.5, 3) - 0.5) * 0.14;
-    const snowMask = smoothstep(0.56 + snowJitter, 0.68 + snowJitter, hNorm);
+    const snowJitter = (fbm2D(x * 0.016 + 2.0, z * 0.016 - 1.5, 3) - 0.5) * 0.15;
+    const snowMask = smoothstep(0.54 + snowJitter, 0.68 + snowJitter, hNorm);
     c.copy(rockCol).lerp(snowCol, snowMask);
     fCol[i * 3] = c.r;
     fCol[i * 3 + 1] = c.g;
@@ -540,10 +596,11 @@ export function buildDistantMountains() {
     vertexColors: true,
     roughness: 0.9,
     metalness: 0.0,
+    side: THREE.DoubleSide,
   });
   const fujiMesh = new THREE.Mesh(fujiGeo, fujiMat);
   fujiGroup.add(fujiMesh);
-  fujiGroup.position.set(-640, 140, -690);
+  fujiGroup.position.set(-690, 155, -740);
   group.add(fujiGroup);
 
   return group;

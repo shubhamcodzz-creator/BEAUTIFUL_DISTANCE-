@@ -1,4 +1,4 @@
-export function createHUD({ presets, lightingModes, initialPreset, initialLighting, onSelectPreset, onSelectLighting }) {
+export function createHUD({ presets, lightingModes, initialPreset, initialLighting, onSelectPreset, onSelectLighting, onToggleAudio }) {
   const root = document.getElementById('hud');
   root.innerHTML = '';
 
@@ -28,6 +28,17 @@ export function createHUD({ presets, lightingModes, initialPreset, initialLighti
     timeButtons.set(mode.key, btn);
     timeBar.appendChild(btn);
   }
+  // Compact procedural audio mute button inside the top-right time bar
+  const audioBtn = document.createElement('button');
+  audioBtn.className = 'time-btn';
+  audioBtn.title = 'Toggle Engine Audio (U)';
+  audioBtn.textContent = 'SFX On';
+  audioBtn.addEventListener('click', () => {
+    if (!onToggleAudio) return;
+    const isMuted = onToggleAudio();
+    audioBtn.textContent = isMuted ? 'SFX Off' : 'SFX On';
+  });
+  timeBar.appendChild(audioBtn);
   root.appendChild(timeBar);
 
   // Bottom camera preset bar
@@ -81,12 +92,17 @@ export function createHUD({ presets, lightingModes, initialPreset, initialLighti
     setActiveLighting(key) {
       timeButtons.forEach((b, k) => b.classList.toggle('active', k === key));
     },
-    updateSpeedometer({ kmh, gear, camLabel, fps }) {
+    setAudioMuted(isMuted) {
+      audioBtn.textContent = isMuted ? 'SFX Off' : 'SFX On';
+    },
+    updateSpeedometer({ kmh, gear, camLabel, fps, drawCalls }) {
       valEl.textContent = String(kmh);
       gearEl.textContent = gear;
-      barEl.style.width = `${Math.min(100, (kmh / 150) * 100)}%`;
+      barEl.style.width = `${Math.min(100, (kmh / 92) * 100)}%`;
       if (camLabel) camEl.textContent = camLabel;
-      if (fps !== undefined) fpsEl.textContent = `${fps} fps`;
+      if (fps !== undefined) {
+        fpsEl.textContent = drawCalls !== undefined ? `${fps} fps · ${drawCalls} dc` : `${fps} fps`;
+      }
     },
   };
 }

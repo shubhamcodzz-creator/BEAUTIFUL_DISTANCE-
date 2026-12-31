@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { ROAD_HALF_WIDTH, WATER_LEVEL } from './terrain.js';
+import { applyTrimBandUV, TRIM_BANDS } from './textures.js';
+import { batchStaticGroup } from './optimize.js';
 
 export function buildVillageAndLandmarks(world, textures) {
-  const group = new THREE.Group();
+  const rawGroup = new THREE.Group();
+  const group = rawGroup;
   const colliders = [];
 
   // Shared soft radial AO grounding blob for buildings & pagoda
@@ -25,36 +28,24 @@ export function buildVillageAndLandmarks(world, textures) {
     polygonOffsetUnits: -2,
   });
 
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: textures.stoneWall.map,
-    bumpMap: textures.stoneWall.bumpMap,
+  // Unified Trim Sheet material shared across Stone, Plaster, Timber, Kawara Roof, Vermilion & Lantern Stone!
+  // Every architectural surface maps its UVs to a band of the single 1024x1024 trim sheet -> 1 batched draw call!
+  const trimSheetMat = new THREE.MeshStandardMaterial({
+    map: textures.archTrimSheet.map,
+    bumpMap: textures.archTrimSheet.bumpMap,
     bumpScale: 0.14,
-    roughness: 0.88,
-  });
-
-  const plasterMat = new THREE.MeshStandardMaterial({
-    map: textures.plasterWall,
-    roughness: 0.9,
-  });
-
-  const timberMat = new THREE.MeshStandardMaterial({
-    map: textures.darkTimber,
-    roughness: 0.82,
-  });
-
-  const roofMat = new THREE.MeshStandardMaterial({
-    map: textures.roofTile.map,
-    bumpMap: textures.roofTile.bumpMap,
-    bumpScale: 0.16,
-    roughness: 0.56,
-    metalness: 0.12,
-  });
-
-  const vermilionMat = new THREE.MeshStandardMaterial({
-    color: 0xc83726,
-    roughness: 0.44,
+    roughness: 0.78,
     metalness: 0.06,
   });
+
+  // Tag helper wraps material + trim band so mesh factories stay clean and readable
+  const makeTrimRef = (band) => ({ mat: trimSheetMat, band });
+  const stoneMat = makeTrimRef(TRIM_BANDS.STONE);
+  const plasterMat = makeTrimRef(TRIM_BANDS.PLASTER);
+  const timberMat = makeTrimRef(TRIM_BANDS.TIMBER);
+  const roofMat = makeTrimRef(TRIM_BANDS.ROOF);
+  const vermilionMat = makeTrimRef(TRIM_BANDS.VERMILION);
+  const stoneLightMat = makeTrimRef(TRIM_BANDS.GOLD_STONE);
 
   const goldMat = new THREE.MeshStandardMaterial({
     color: 0xd9a84e,
@@ -75,11 +66,6 @@ export function buildVillageAndLandmarks(world, textures) {
     emissive: 0xffaa44,
     emissiveIntensity: 1.15,
     roughness: 0.3,
-  });
-
-  const stoneLightMat = new THREE.MeshStandardMaterial({
-    color: 0x7c7b74,
-    roughness: 0.92,
   });
 
   // Align village houses directly relative to the road curve so ZERO houses overlap the asphalt.
@@ -196,7 +182,17 @@ export function buildVillageAndLandmarks(world, textures) {
     group.add(toro);
   }
 
-  return { group, lanternMat, shojiMat, colliders };
+  // Remap trim-tagged meshes onto the shared 1024x1024 trim sheet, then batch + quantize + bake static AO!
+  rawGroup.traverse((obj) => {
+    if (obj.isMesh && obj.material && obj.material.band !== undefined) {
+      const { mat, band } = obj.material;
+      obj.geometry = applyTrimBandUV(obj.geometry.clone(), band);
+      obj.material = mat;
+    }
+  });
+
+  const batched = batchStaticGroup(rawGroup, { quantize: true, bakeLight: true, world });
+  return { group: batched.group, lanternMat, shojiMat, colliders, drawCalls: batched.drawCalls };
 }
 
 function createJapaneseHouse(spec, mats) {
